@@ -1,37 +1,37 @@
 # The Joomla! AI-Framework Library 
 
-## Installing a library is done like any other Joomla extension in the CMS admin panel. 
+## Установка библиотеки
 
+Joomla! AI Library это слегка модифицированный форк: https://github.com/joomla-projects/gsoc25_ai_framework
+доработанный, в первую очередь,  для сборки пакета расширения, который может быть установлен 
+через административную панель CMS и в дальнейшем использоваться другими расширениями, 
+без использования composer.
+Был сделан после того, установка в composer оригинального пакета, согласно описанию разработчиков AI-Framework и вопреки рекомендациям разработчиков Joomla, поломала папку vendor тестовой системы.
+Попутно в библиотеку добавлены провайдеры LLM для подключения LMStudio и GigaChat.    
 
-Alternatively, you can simply run the following from the command line:
+## Использование AI Framework
 
-```sh
-composer require joomla/ai "~4.0"
-```
+AI Framework предоставляет простой, независимый от поставщика интерфейс для работы с  удаленными и локальными поставщиками LLM: OpenAI, Anthropic, Ollama, LM-Studio. Вместо написания отдельного кода для SDK каждого поставщика, разработчики пишут один раз и просто меняют провайдеров (Provider) , изменяя конфигурацию.
 
-If you want to include the test sources and docs, use
-
-```sh
-composer require --prefer-source joomla/ai "~4.0"
-```
-
-## Using the AI Framework
-The AI Framework provides a straightforward, provider-agnostic interface for working with three main AI providers: OpenAI, Anthropic, Ollama, LM-Studio. Instead of writing separate code for each provider’s SDK, developers write once and simply switch providers by changing configuration.
-
-You can find the official provider APIs documentation here:
+Вы можете найти официальную документацию по API-интерфейсам провайдеров здесь:
 - OpenAI API: https://platform.openai.com/docs/api-reference
 - Anthropic API: https://docs.anthropic.com/claude/docs
 - Ollama API: https://github.com/ollama/ollama/blob/main/docs/api.md
+- LM Studio API: https://lmstudio.ai/docs/developer/rest/endpoints
 
 
-The AI framework is built upon the Http package which provides an easy way to consume URLs and web services in a transport independent way. Joomla\Http currently supports streams, sockets and cURL. The framework centralizes HTTP handling in the Abstract Provider. Providers encapsulate:
-- Base URLs, headers, and auth (API keys/tokens)
-- Request building (JSON/multipart)
-- Response normalization and error mapping into framework exceptions
+В основе AI framework Основа находится пакет Http, который предоставляет простой способ выполнять 
+запросы к различным LLM API независимо от транспорта. В настоящее время Joomla Http поддерживает потоки, socket и cURL. 
+Структура централизованно обрабатывает HTTP в Abstract Provider. 
+Провайдеры инкапсулируют:
+- Базовые URL-адреса, заголовки и авторизация (ключи/маркеры API)
+- Создание запросов (JSON/мультичасть)
+- Нормализация ответа и соотнесение ошибок к исключениям системы
 
-## Instantiating a Provider
 
-Each provider is instantiated with its configuration (API key, defaults such as model or base URL). You can override these defaults per call when needed.
+## Инициализация провайдера LLM
+
+Каждый провайдер инициализируется с помощью своей конфигурации (API-ключ, стандартные параметры, такие как модель или базовый URL). При необходимости вы можете переопределять эти параметры по вызову.
 
 ### OpenAI:
 ```php
@@ -55,7 +55,7 @@ $anthropic = AIFactory::getAI('anthropic', [
 ]);
 ```
 
-### Ollama (local):
+### Ollama (локальная LLM):
 ```php
 use Joomla\AI\AIFactory;
 
@@ -65,19 +65,37 @@ $ollama = AIFactory::getAI('ollama', [
 ]);
 ```
 
-## Supported Methods
+### LM Studio (локальная LLM):
+```php
+use Joomla\AI\AIFactory;
+
+$ollama = AIFactory::getAI('lmstudio', [
+  // 'base_url' => 'http://192.168.0.1:1234',
+  // 'model' => 'qwen3.6-27b"',
+]);
+```
+
+
+
+## Поддерживаемые методы
 
 | Provider | Methods |
 | --- | --- |
 | OpenAI | `chat`, `vision`, `generateImage`, `createImageVariation`, `editImage`, `speech`, `transcribe`, `translate`, `createEmbeddings`, `moderate`, `isContentFlagged`|
 | Anthropic | `chat`, `vision`, `getModel`|
 | Ollama | `chat`, `generate`, `pullModel`, `copyModel`, `deleteModel`, `checkModelExists`, `getRunningModels`|
+|    LM Studio    |                                                  `chat`                                                  |
 
-Not all providers implement every capability. The framework exposes capabilities via interfaces (e.g. ChatInterface, ImageInterface). Developers can use what each provider supports.
+Не все провайдеры реализуют весь  потенциал API.    
+Структура открывает возможности через интерфейсы (например, ChatInterface, ImageInterface). 
+Разработчики могут использовать то, что поддерживает каждый поставщик.
+Библиотека расширяется в процессе разработки прикладных приложений.
 
-## Making your first request
-All providers implement a shared set of capability interfaces (e.g., Chat, Images, Audio). Invoke these methods directly, passing per-call options to override defaults.
 
+
+## Выполним первый запрос
+
+Все провайдеры реализуют общий набор функциональных интерфейсов (например, чат, изображения, аудио, хотя не все запросы к ним, особенно в локальных LLM,  будут выполняться). Напрямую вызывать эти методы, передавая параметры на один звонок для переопределения стандартных значений.
 ```php
 // Chat example (OpenAI)
 $response = $openai->chat("Write a haiku about Joomla.", [
@@ -87,24 +105,25 @@ echo $response->getContent();           // primary content (e.g. text)
 $meta = $response->getMetadata();       // metadata content (e.g. model, usage)
 ```
 
-## Error handling
-Provider HTTP errors are mapped to framework exceptions (e.g. auth, rate limit, invalid arguments). Catch and handle them as needed.
+## Обработка ошибок
+HTTP-Ошибки провайдера  соотносятся с исключениями в рамках (например, авториpизация, ограничение скорости, недопустимые аргументы). 
+Отлавливайте и обрабатывайте их по мере необходимости.
 ```php
 try {
   $response = $openai->chat("Hello!");
 } catch (\Throwable $e) {
   // Log and surface a friendly message
 }
-```
+```Начало работыия
 
-## Documentation
+- **[Введение](docs/overview.md)**  
+  Архитектура & цели  
 
-- **[Overview](docs/overview.md)**  
-  Architecture & goals  
+- **[Начало работы](docs/getting-started.md)**  
+  Установка, конфигурация, использование провайдеров (provider)  
 
-- **[Getting Started](docs/getting-started.md)**  
-  Install, configure, first provider  
-
-- **[Guides](docs/providers/)**  
-  Provider-specific guides with code examples
+- **[Руководство](docs/providers/)**  
+  Руководстве с примерами кода для конкретных провайдеров LLM
 ---
+
+    
