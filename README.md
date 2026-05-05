@@ -1,16 +1,7 @@
-# The Joomla! AI Package
+# The Joomla! AI-Framework Library 
 
-## Installation via Composer
+## Installing a library is done like any other Joomla extension in the CMS admin panel. 
 
-Add `"joomla/ai": "~4.0"` to the require block in your composer.json and then run `composer install`.
-
-```json
-{
-	"require": {
-		"joomla/ai": "~4.0"
-	}
-}
-```
 
 Alternatively, you can simply run the following from the command line:
 
@@ -25,12 +16,13 @@ composer require --prefer-source joomla/ai "~4.0"
 ```
 
 ## Using the AI Framework
-The AI Framework provides a straightforward, provider-agnostic interface for working with three main AI providers: OpenAI, Anthropic and Ollama. Instead of writing separate code for each provider’s SDK, developers write once and simply switch providers by changing configuration.
+The AI Framework provides a straightforward, provider-agnostic interface for working with three main AI providers: OpenAI, Anthropic, Ollama, LM-Studio. Instead of writing separate code for each provider’s SDK, developers write once and simply switch providers by changing configuration.
 
 You can find the official provider APIs documentation here:
 - OpenAI API: https://platform.openai.com/docs/api-reference
 - Anthropic API: https://docs.anthropic.com/claude/docs
 - Ollama API: https://github.com/ollama/ollama/blob/main/docs/api.md
+
 
 The AI framework is built upon the Http package which provides an easy way to consume URLs and web services in a transport independent way. Joomla\Http currently supports streams, sockets and cURL. The framework centralizes HTTP handling in the Abstract Provider. Providers encapsulate:
 - Base URLs, headers, and auth (API keys/tokens)

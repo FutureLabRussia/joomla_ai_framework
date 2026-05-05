@@ -9,9 +9,12 @@
 
 namespace Joomla\AI;
 
+use Joomla\AI\Provider\GigaChatProvider;
 use Joomla\AI\Provider\OpenAIProvider;
 use Joomla\AI\Provider\AnthropicProvider;
 use Joomla\AI\Provider\OllamaProvider;
+use Joomla\AI\Provider\LmstudioProvider;
+
 use Joomla\AI\Exception\InvalidArgumentException;
 use Joomla\AI\Exception\ProviderException;
 
@@ -32,6 +35,8 @@ class AIFactory
         'openai' => OpenAIProvider::class,
         'anthropic' => AnthropicProvider::class,
         'ollama' => OllamaProvider::class,
+        'lmstudio' => LmstudioProvider::class,
+        'gigachat' => GigaChatProvider::class,
     ];
 
     /**

@@ -196,7 +196,7 @@ class OllamaProvider extends AbstractProvider implements ProviderInterface
      * @param   array   $availableModels  List of available models
      * @return  bool    True if model exists
      */
-    private function checkModelExists(string $modelName, array $availableModels): bool
+    public function checkModelExists(string $modelName, array $availableModels): bool
     {
         // To Do: Improve logic
         if (in_array($modelName, $availableModels)) {
@@ -463,10 +463,10 @@ class OllamaProvider extends AbstractProvider implements ProviderInterface
 
         $availableModels = $this->getAvailableModels();
         if (!$this->checkModelExists($modelName, $availableModels)) {
-            echo "Model $modelName not found locally. Attempting to pull...\n";
+            //echo "Model $modelName not found locally. Attempting to pull...\n";
             $this->pullModel($modelName, true, false);
         } elseif ($this->checkModelExists($modelName, $availableModels)) {
-            echo "Model $modelName is already available locally.\n";
+            //echo "Model $modelName is already available locally.\n";
         }
         return true;
     }
@@ -487,7 +487,7 @@ class OllamaProvider extends AbstractProvider implements ProviderInterface
 
         $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'tinyllama');
         $this->ensureModelAvailable($model);
-        echo "Using model: $model\n";
+        //echo "Using model: $model\n";
 
         if (isset($options['messages'])) {
             $messages = $options['messages'];
@@ -568,7 +568,7 @@ class OllamaProvider extends AbstractProvider implements ProviderInterface
 
         $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'tinyllama');
         $this->ensureModelAvailable($model);
-        echo "Using model: $model\n";
+        //echo "Using model: $model\n";
 
         $payload = [
             'model' => $model,

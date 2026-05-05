@@ -269,8 +269,10 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     public function getAvailableModels(): array
     {
         $headers = $this->buildHeaders();
-        $response = $this->makeGetRequest('https://api.openai.com/v1/models', $headers);
-        $data = $this->parseJsonResponse($response->getBody());
+        //$response = $this->makeGetRequest('https://api.openai.com/v1/models', $headers);
+	    $response =  $this->makeGetRequest( $this->baseUrl . '/models', $headers);
+
+	    $data = $this->parseJsonResponse($response->getBody());
 
         return array_column($data['data'], 'id');
     }

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<extension type="library" method="upgrade">
+    <name>AI-Framework</name>
+    <libraryname>ai-framework</libraryname>
+    <author>Basen on Original code by Charvi Mehra</author>
+    <creationDate>2025-09-23</creationDate>
+    <license>GNU General Public License version 2 or later</license>
+    <version>4.0.0</version>
+    <description>Joomla Library based on Joomla AI framework </description>
+    <namespace path="src">Joomla\AI</namespace>
+    <files>
+        <folder>src</folder>
+        <folder>docs</folder>
+        <file>index.html</file>
+        <file>ai-framework.xml</file>
+        <file>LICENSE</file>
+        <file>README.md</file>
+        <file>SECURITY.md</file>        
+    </files>
+</extension>
