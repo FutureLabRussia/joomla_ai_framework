@@ -1,3 +1,10 @@
+# ext-lib_ai-framework
+Тип: ext. Объект: библиотека Joomla «AI-Framework» (LLM для компонентов сайта), element ai-framework, namespace Joomla\AI.
+Source of truth: /home/hera/project/extension/lib_ai-framework_4.0 (git, main).
+Создан 09.12.2026, наполнение — задачей проекта.
+
+---
+
 # AI-Framework для Joomla — библиотека `ai-framework` 4.2.0
 
 Библиотека даёт компонентам и модулям Joomla один интерфейс к нескольким LLM-провайдерам
