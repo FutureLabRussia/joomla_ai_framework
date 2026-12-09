@@ -1,6 +1,8 @@
-# ext-lib_ai-framework
-Тип: ext. Объект: библиотека Joomla «AI-Framework» (LLM для компонентов сайта), element ai-framework, namespace Joomla\AI.
-Source of truth: /home/hera/project/extension/lib_ai-framework_4.0 (git, main).
+# joomla_ai_framework
+Внешнее имя и публичный репозиторий: **joomla_ai_framework** — https://github.com/FutureLabRussia/joomla_ai_framework
+Внутренний ключ и GitLab команды: `ext-lib_ai-framework` — https://gitlab.home/hermes/ext-lib_ai-framework
+Тип: ext. Объект: библиотека Joomla «AI-Framework» (LLM для компонентов сайта), element `ai-framework`, namespace `Joomla\AI`.
+Source of truth: `/home/hera/project/extension/lib_ai-framework_4.0` (git, `main`).
 Создан 09.12.2026, наполнение — задачей проекта.
 
 ---
