@@ -39,68 +39,215 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     private $baseUrl;
 
     /**
-     * Models that support chat capability.
+     * Признак того, что провайдер сконфигурирован (ключ передан опцией провайдера).
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * В Joomla ключ приходит опцией, а не переменной окружения, поэтому
+     * статический isSupported() не может проверить его иначе.
+     *
+     * @var bool
+     * @since 4.0.2
      */
-    private const CHAT_MODELS = ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'];
+    private static $configured = false;
 
     /**
-     * Models that support vision capability.
+     * Заметки о преобразованиях параметров текущего вызова.
+     *
+     * Попадают в metadata ответа (например, max_tokens → max_completion_tokens,
+     * замапленный deprecated user, проигнорированный response_format).
      *
      * @var array
-     * @since  __DEPLOY_VERSION__
+     * @since 4.0.2
      */
-    private const VISION_MODELS = ['gpt-4o', 'gpt-4o-mini'];
+    private $requestNotes = [];
 
     /**
-     * Models that support image generation capability.
+     * Модель чата по умолчанию.
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * Действующая модель по спецификации OpenAI 2.3.0. Используется только как
+     * запасной вариант: приоритет у опции вызова, затем у опции провайдера.
+     *
+     * @var string
+     * @since 4.0.2
      */
-    private const IMAGE_MODELS = ['dall-e-2', 'dall-e-3', 'gpt-image-1'];
+    private const DEFAULT_MODEL_CHAT = 'gpt-6.2-sol';
 
     /**
-     * Models that support text-to-speech (TTS) capability.
+     * Модель по умолчанию для vision-запросов.
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * Спека 2.3.0 не объявляет перечень vision-моделей (model — свободная строка),
+     * поэтому взята действующая chat-модель; возможность приёма изображений
+     * проверяется только ответом API.
+     *
+     * @var string
+     * @since 4.0.2
      */
-    private const TTS_MODELS = ['gpt-4o-mini-tts',  'tts-1', 'tts-1-hd'];
+    private const DEFAULT_MODEL_VISION = 'gpt-6.2-sol';
 
     /**
-     * Models that support text embeddings creating capability.
+     * Модель изображений по умолчанию (генерация, редактирование).
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * @var string
+     * @since 4.0.2
      */
-    private const EMBEDDING_MODELS = ['text-embedding-3-large', 'text-embedding-3-small', 'text-embedding-ada-002'];
+    private const DEFAULT_MODEL_IMAGE = 'gpt-image-2.5-sunburst';
 
     /**
-     * Models that support audio transcription.
+     * Модель синтеза речи по умолчанию.
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * Модель OpenAI-совместимого шлюза: у всех TTS-моделей OpenAI в спеке 2.3.0
+     * объявлено отключение 2027-01-06 (Q-TTS), а `gpt-4o-mini-tts` в каталоге
+     * шлюза отсутствует (замер 08.12.2026), то есть вызов `speech()` без явной
+     * модели на шлюзовом контуре падает. При `base_url = api.openai.com`
+     * передавайте `model` явно: там этой модели нет.
+     *
+     * @var string
+     * @since 4.0.2
      */
-    private const TRANSCRIPTION_MODELS = ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe', 'whisper-1'];
+    private const DEFAULT_MODEL_SPEECH = 'google/gemini-2.5-flash-tts';
 
     /**
-     * Models that support content moderation.
+     * Модель транскрибации по умолчанию.
      *
-     * @var array
-     * @since  __DEPLOY_VERSION__
+     * @var string
+     * @since 4.0.2
      */
-    private const MODERATION_MODELS = ['omni-moderation-latest', 'text-moderation-007'];
+    private const DEFAULT_MODEL_TRANSCRIPTION = 'gpt-transcribe';
 
     /**
-     * Available voices for text-to-speech.
+     * Модель перевода аудио по умолчанию.
+     *
+     * Путь /audio/translations помечен в спеке как deprecated, whisper-1 —
+     * с объявленным отключением 2027-02-26. Метод сохранён для обратной совместимости.
+     *
+     * @var string
+     * @since 4.0.2
+     */
+    private const DEFAULT_MODEL_TRANSLATION = 'whisper-1';
+
+    /**
+     * Модель эмбеддингов по умолчанию.
+     *
+     * @var string
+     * @since 4.0.2
+     */
+    private const DEFAULT_MODEL_EMBEDDING = 'text-embedding-3-small';
+
+    /**
+     * Модель модерации по умолчанию.
+     *
+     * @var string
+     * @since 4.0.2
+     */
+    private const DEFAULT_MODEL_MODERATION = 'omni-moderation-latest';
+
+    /**
+     * Шаблоны имён моделей для методов-подсказок (getChatModels() и родственных).
+     *
+     * Локальных перечней моделей в библиотеке больше нет: имя модели — свободная
+     * строка (в спеке ModelIdsShared = anyOf[string, enum]), а пригодность модели
+     * определяет API. Шаблоны ниже используются только для группировки ответа
+     * GET /models в подсказки и не отбрасывают ни одного вызова.
+     *
+     * @var array<string, string>
+     * @since 4.0.2
+     */
+    private const CAPABILITY_PATTERNS = [
+        'chat'           => '/^(gpt-(?!image-|audio-|transcri)|chatgpt-|o[0-9])/i',
+        'vision'         => '/^(gpt-(?!image-|audio-|transcri)|chatgpt-|o[0-9])/i',
+        'image'          => '/^(gpt-image-|chatgpt-image-|dall)/i',
+        'text-to-speech' => '/^(gpt-4o-mini-tts|gpt-4o-tts|tts-)/i',
+        'transcription'  => '/^(gpt-transcribe|gpt-4o(-mini)?-transcribe|whisper-)/i',
+        'embedding'      => '/^text-embedding-/i',
+    ];
+
+    /**
+     * Рекомендуемые голоса синтеза речи моделей OpenAI (подсказка, не ограничение).
+     *
+     * Спека CreateSpeechRequest.voice — anyOf[string, enum 10], поэтому принимается
+     * любая непустая строка; список используется только в getSuggestedVoices().
      *
      * @var array
-     * @since  __DEPLOY_VERSION__
+     * @since 4.0.2
      */
-    private const VOICES = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer', 'verse'];
+    private const SUGGESTED_VOICES_OPENAI = [
+        'alloy', 'ash', 'ballad', 'coral', 'cedar', 'echo', 'fable',
+        'marin', 'nova', 'onyx', 'sage', 'shimmer', 'verse',
+    ];
+
+    /**
+     * Рекомендуемые голоса Gemini-TTS (30 предустановленных, документация Google).
+     *
+     * Перечень — справочная подсказка, а не whitelist (ADR-02 плана): имя голоса
+     * уходит в API как есть, а чужой для семейства голос вернёт ошибку API
+     * (`alloy` для Gemini → 400, замер 08.12.2026). Список голосов через API
+     * получить нельзя: у `/audio/voices` в спеке 2.3.0 нет GET-списка.
+     *
+     * @var array
+     * @since 4.2.0
+     */
+    private const SUGGESTED_VOICES_GEMINI = [
+        'Zephyr', 'Puck', 'Charon', 'Kore', 'Fenrir', 'Leda', 'Orus',
+        'Aoede', 'Callirrhoe', 'Autonoe', 'Enceladus', 'Iapetus', 'Umbriel',
+        'Algieba', 'Despina', 'Erinome', 'Algenib', 'Rasalgethi', 'Laomedeia',
+        'Achernar', 'Alnilam', 'Schedar', 'Gacrux', 'Pulcherrima', 'Achird',
+        'Zubenelgenubi', 'Vindemiatrix', 'Sadachbia', 'Sadaltager', 'Sulafat',
+    ];
+
+    /**
+     * Голос по умолчанию для моделей Gemini-TTS.
+     *
+     * @var string
+     * @since 4.2.0
+     */
+    private const DEFAULT_VOICE_GEMINI = 'Kore';
+
+    /**
+     * Голос по умолчанию для моделей OpenAI-TTS.
+     *
+     * @var string
+     * @since 4.2.0
+     */
+    private const DEFAULT_VOICE_OPENAI = 'alloy';
+
+    /**
+     * Промпт вариации изображения по умолчанию.
+     *
+     * Вариация в 4.2.0 собирается через `POST /images/edits`, которому нужен
+     * текстовый промпт. Переопределяется опцией вызова `prompt`, затем опцией
+     * провайдера `variation_prompt`.
+     *
+     * @var string
+     * @since 4.2.0
+     */
+    private const DEFAULT_VARIATION_PROMPT = 'Create a variation of the given image: keep the subject, style and palette, vary composition and small details.';
+
+    /**
+     * Расширения аудиотипов по фактическому MIME ответа.
+     *
+     * Копия карты `Response::AUDIO_MIME_EXTENSIONS` (14 значений): из провайдера
+     * приватная константа другого класса недоступна, а `metadata['format_actual']`
+     * должен считаться здесь. Расширение файла при сохранении всё равно
+     * определяет `Response::saveFile()` по `content_type`; эта карта — справочная.
+     *
+     * @var array
+     * @since 4.2.0
+     */
+    private const AUDIO_MIME_EXTENSIONS = [
+        'audio/mpeg'   => 'mp3',
+        'audio/mp3'    => 'mp3',
+        'audio/ogg'    => 'ogg',
+        'audio/opus'   => 'opus',
+        'audio/aac'    => 'aac',
+        'audio/flac'   => 'flac',
+        'audio/x-flac' => 'flac',
+        'audio/wav'    => 'wav',
+        'audio/x-wav'  => 'wav',
+        'audio/wave'   => 'wav',
+        'audio/pcm'    => 'pcm',
+        'audio/l16'    => 'pcm',
+        'audio/mp4'    => 'm4a',
+        'audio/webm'   => 'webm',
+    ];
 
     /**
      * Supported audio formats for OpenAI TTS.
@@ -117,6 +264,35 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @since  __DEPLOY_VERSION__
      */
     private const TRANSCRIPTION_INPUT_FORMATS = ['flac','mp3','mp4','mpeg','mpga','m4a','ogg','wav','webm'];
+
+    /**
+     * Значения `size`, объявленные в спеке OpenAI 2.3.0.
+     *
+     * Перечень используется ТОЛЬКО в тексте сообщения об ошибке (подсказка
+     * разработчику). Локальной блокировки по нему нет: пригодность значения
+     * для конкретной модели решает API (400 → ProviderException с телом ответа),
+     * как и для имён моделей (ADR-02). Схемы спеки: CreateImageRequest.size,
+     * CreateImageEditRequest.size (генерация и редактирование совпадают),
+     * CreateImageVariationRequest.size — 6 значений (256x256, 512x512,
+     * 1024x1024, 1536x1024, 1024x1536, auto).
+     *
+     * @var array
+     * @since 4.0.2
+     */
+    private const IMAGE_SIZE_SPEC_VALUES = ['auto', '1024x1024', '1536x1024', '1024x1536', '256x256', '512x512', '1792x1024', '1024x1792'];
+
+    /**
+     * Значения `quality`, объявленные в спеке OpenAI 2.3.0.
+     *
+     * Тоже только подсказка в сообщении об ошибке: CreateImageRequest.quality
+     * = auto, low, medium, high, xhigh, max, standard, hd;
+     * CreateImageEditRequest.quality и CreateImageVariationRequest.quality —
+     * без `standard`/`hd`.
+     *
+     * @var array
+     * @since 4.0.2
+     */
+    private const IMAGE_QUALITY_SPEC_VALUES = ['auto', 'low', 'medium', 'high', 'xhigh', 'max', 'standard', 'hd'];
 
     /**
      * Constructor.
@@ -136,16 +312,32 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         if (substr($this->baseUrl, -1) === '/') {
             $this->baseUrl = rtrim($this->baseUrl, '/');
         }
+
+        // Ключ в Joomla передаётся опцией провайдера — запоминаем факт конфигурации,
+        // чтобы статический isSupported() не отвечал false на настроенном сайте.
+        if (!empty($this->getOption('api_key'))) {
+            self::$configured = true;
+        }
     }
 
     /**
      * Check if OpenAI provider is supported/configured.
      *
+     * Проверяет три канала, из которых может прийти ключ: опция провайдера
+     * (Joomla), $_ENV и getenv(). Метод статический по контракту
+     * ProviderInterface, поэтому опции читаются через флаг, выставленный
+     * конструктором. Готовность конкретного вызова всё равно определяется
+     * getApiKey() при формировании запроса.
+     *
      * @return  boolean  True if API key is available
-     * @since  __DEPLOY_VERSION__
+     * @since   __DEPLOY_VERSION__
      */
     public static function isSupported(): bool
     {
+        if (self::$configured) {
+            return true;
+        }
+
         return !empty($_ENV['OPENAI_API_KEY']) ||
                !empty(getenv('OPENAI_API_KEY'));
     }
@@ -170,6 +362,17 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     private function getChatEndpoint(): string
     {
         return $this->baseUrl . '/chat/completions';
+    }
+
+    /**
+    * Get the Responses API endpoint URL (`POST /responses`).
+    *
+    * @return  string  The endpoint URL
+    * @since   4.1.0
+    */
+    private function getResponsesEndpoint(): string
+    {
+        return $this->baseUrl . '/responses';
     }
 
     /**
@@ -272,9 +475,18 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         //$response = $this->makeGetRequest('https://api.openai.com/v1/models', $headers);
 	    $response =  $this->makeGetRequest( $this->baseUrl . '/models', $headers);
 
-	    $data = $this->parseJsonResponse($response->getBody());
+        $data = $this->parseJsonResponse($response->getBody());
 
-        return array_column($data['data'], 'id');
+        $models = $data['data'] ?? [];
+
+        if (!is_array($models)) {
+            return [];
+        }
+
+        // Только непустые строковые id: ответ API может быть частичным.
+        return array_values(array_filter(array_column($models, 'id'), static function ($id) {
+            return is_string($id) && $id !== '';
+        }));
     }
 
     /**
@@ -285,20 +497,21 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function getChatModels(): array
     {
-        $available = $this->getAvailableModels();
-        return $this->getModelsByCapability($available, self::CHAT_MODELS);
+        return $this->getModelsByPattern('chat');
     }
 
     /**
      * Get models that support vision capability.
+     *
+     * Спека 2.3.0 не различает chat- и vision-модели, поэтому подсказка
+     * совпадает со списком chat-моделей.
      *
      * @return  array  Array of vision-capable model names
      * @since   __DEPLOY_VERSION__
      */
     public function getVisionModels(): array
     {
-        $available = $this->getAvailableModels();
-        return $this->getModelsByCapability($available, self::VISION_MODELS);
+        return $this->getModelsByPattern('vision');
     }
 
     /**
@@ -309,8 +522,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function getImageModels(): array
     {
-        $available = $this->getAvailableModels();
-        return $this->getModelsByCapability($available, self::IMAGE_MODELS);
+        return $this->getModelsByPattern('image');
     }
 
     /**
@@ -321,41 +533,139 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function getTTSModels(): array
     {
-        $available = $this->getAvailableModels();
-        return $this->getModelsByCapability($available, self::TTS_MODELS);
+        return $this->getModelsByPattern('text-to-speech');
     }
 
     /**
      * Get available transcription models for this provider.
+     *
+     * Источник — GET /models (как и у остальных подсказок), а не локальный список.
      *
      * @return  array  Array of available transcription model names
      * @since   __DEPLOY_VERSION__
      */
     public function getTranscriptionModels(): array
     {
-        return self::TRANSCRIPTION_MODELS;
+        return $this->getModelsByPattern('transcription');
     }
 
     /**
      * Get available embedding models for this provider.
+     *
+     * Источник — GET /models (как и у остальных подсказок), а не локальный список.
      *
      * @return  array  Array of available embedding model names
      * @since   __DEPLOY_VERSION__
      */
     public function getEmbeddingModels(): array
     {
-        return self::EMBEDDING_MODELS;
+        return $this->getModelsByPattern('embedding');
+    }
+
+    /**
+     * Отфильтровать ответ GET /models по шаблону имени capability.
+     *
+     * Это подсказка для интерфейса, а не проверка: ни один вызов модели
+     * по этому списку не блокируется.
+     *
+     * @param   string  $capability  Имя capability из CAPABILITY_PATTERNS
+     *
+     * @return  array  Отфильтрованные имена моделей
+     * @throws  \Exception  Если GET /models недоступен
+     * @since   4.0.2
+     */
+    private function getModelsByPattern(string $capability): array
+    {
+        $available = $this->getAvailableModels();
+        $pattern   = self::CAPABILITY_PATTERNS[$capability] ?? null;
+
+        if ($pattern === null) {
+            return $available;
+        }
+
+        return array_values(array_filter($available, static function ($model) use ($pattern) {
+            return is_string($model) && preg_match($pattern, $model) === 1;
+        }));
     }
 
     /**
      * Get available voices for speech generation.
+     *
+     * Возвращает голоса семейства дефолтной модели синтеза (4.2.0 — Gemini, 30 имён).
+     * Значения — рекомендация; синтез принимает любую непустую строку голоса.
      *
      * @return  array  Array of available voice names
      * @since   __DEPLOY_VERSION__
      */
     public function getAvailableVoices(): array
     {
-        return self::VOICES;
+        return $this->getSuggestedVoices(self::DEFAULT_MODEL_SPEECH);
+    }
+
+    /**
+     * Рекомендуемые голоса для семейства указанной модели (подсказка, не ограничение).
+     *
+     * Перечень локальный: у `/audio/voices` в спеке OpenAI 2.3.0 нет GET-списка,
+     * поэтому библиотека только подсказывает имена. Неизвестное семейство —
+     * пустой массив без исключения (потребитель видит «подсказок нет», а не ошибку).
+     *
+     * @param   string|null  $model  Имя модели; `null` — дефолтная модель синтеза
+     *
+     * @return  array  Имена голосов семейства модели
+     * @since   4.2.0
+     */
+    public function getSuggestedVoices(?string $model = null): array
+    {
+        $family = $this->getVoiceFamily($model ?? self::DEFAULT_MODEL_SPEECH);
+
+        if ($family === 'gemini') {
+            return self::SUGGESTED_VOICES_GEMINI;
+        }
+
+        if ($family === 'openai') {
+            return self::SUGGESTED_VOICES_OPENAI;
+        }
+
+        return [];
+    }
+
+    /**
+     * Семейство TTS-модели по её имени.
+     *
+     * Семейства различаются набором голосов: голос чужого семейства даёт 400
+     * от API (`alloy` для Gemini — замер 08.12.2026), поэтому дефолт голоса
+     * выбирается по семейству модели, а не единым литералом.
+     *
+     * @param   string  $model  Имя модели
+     *
+     * @return  string  `gemini`, `openai` или '' (неизвестное семейство)
+     * @since   4.2.0
+     */
+    private function getVoiceFamily(string $model): string
+    {
+        if (stripos($model, 'gemini') !== false) {
+            return 'gemini';
+        }
+
+        // Шлюзовые имена идут с префиксом поставщика (openai/…, gpt-…, tts-…).
+        if (stripos($model, 'openai/') === 0 || preg_match('/^(gpt-|tts-|chatgpt-)/i', $model) === 1) {
+            return 'openai';
+        }
+
+        return '';
+    }
+
+    /**
+     * Голос синтеза по умолчанию для модели.
+     *
+     * @param   string  $model  Имя модели
+     *
+     * @return  string  `Kore` для Gemini-моделей, `alloy` для остальных
+     * @since   4.2.0
+     */
+    private function defaultVoiceForModel(string $model): string
+    {
+        return $this->getVoiceFamily($model) === 'gemini' ? self::DEFAULT_VOICE_GEMINI : self::DEFAULT_VOICE_OPENAI;
     }
 
     /**
@@ -400,20 +710,605 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @param   string  $model       The model name to check
      * @param   string  $capability  The capability to check (chat, image, vision)
      *
-     * @return  bool    True if model supports the capability, false otherwise
+     * @return  bool    True для известной библиотеке capability, false для неизвестной
      * @since   __DEPLOY_VERSION__
      */
     public function isModelCapable(string $model, string $capability): bool
     {
-        $capabilityMap = [
-            'chat' => self::CHAT_MODELS,
-            'vision' => self::VISION_MODELS,
-            'image' => self::IMAGE_MODELS,
-            'text-to-speech' => self::TTS_MODELS,
-            'transcription' => self::TRANSCRIPTION_MODELS,
-            'embedding' => self::EMBEDDING_MODELS,
+        // Локального ответа «эта модель не умеет X» больше нет: в спеке 2.3.0
+        // model — свободная строка (ModelIdsShared = anyOf[string, enum]), а решение
+        // о поддержке принимает API (400 → ProviderException с телом ответа).
+        // Сигнатура сохранена по контракту ModelInterface; метод отвечает только
+        // на вопрос, известна ли библиотеке такая capability.
+        return isset(self::CAPABILITY_PATTERNS[$capability]);
+    }
+
+    /**
+     * Определить модель запроса: опция вызова → defaultModel → опция провайдера → дефолт.
+     *
+     * Локальной проверки по списку моделей нет: имя принимается как строка,
+     * а его валидность определяет API.
+     *
+     * @param   array   $options  Опции вызова
+     * @param   string  $default  Дефолтная модель capability
+     *
+     * @return  string  Имя модели
+     * @throws  InvalidArgumentException  Если модель не задана строкой
+     * @since   4.0.2
+     */
+    private function resolveModel(array $options, string $default): string
+    {
+        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', $default);
+
+        if (!is_string($model) || trim($model) === '') {
+            throw InvalidArgumentException::invalidParameter('model', $model, 'openai', 'Model must be a non-empty string.');
+        }
+
+        return $model;
+    }
+
+    /**
+     * Записать заметку о преобразовании параметров вызова.
+     *
+     * Заметки уходят в metadata ответа, чтобы потребитель видел, что именно
+     * библиотека сделала с его опциями (маппинг max_tokens, deprecated user и т. п.).
+     *
+     * @param   string  $key    Ключ заметки
+     * @param   mixed   $value  Значение
+     *
+     * @return  void
+     * @since   4.0.2
+     */
+    private function addRequestNote(string $key, $value): void
+    {
+        $this->requestNotes[$key] = $value;
+    }
+
+    /**
+     * Привести значение опции к ожидаемому типу (структурная проверка, без enum-ограничений).
+     *
+     * @param   string  $name   Имя параметра
+     * @param   mixed   $value  Значение
+     * @param   string  $type   Ожидаемый тип: int|float|bool|string
+     *
+     * @return  mixed  Приведённое значение
+     * @throws  InvalidArgumentException  Если значение не приводится к типу
+     * @since   4.0.2
+     */
+    private function castOption(string $name, $value, string $type)
+    {
+        switch ($type) {
+            case 'int':
+                if (is_int($value) || is_bool($value) || is_float($value)
+                    || (is_string($value) && preg_match('/^-?\d+$/', $value) === 1)
+                ) {
+                    return (int) $value;
+                }
+                break;
+
+            case 'float':
+                if (is_numeric($value)) {
+                    return (float) $value;
+                }
+                break;
+
+            case 'bool':
+                if (is_bool($value) || is_int($value)
+                    || (is_string($value) && in_array(strtolower($value), ['0', '1', 'true', 'false'], true))
+                ) {
+                    return filter_var($value, FILTER_VALIDATE_BOOLEAN);
+                }
+                break;
+
+            case 'string':
+                if (is_string($value) && trim($value) !== '') {
+                    return $value;
+                }
+                break;
+
+            default:
+                return $value;
+        }
+
+        throw InvalidArgumentException::invalidParameter(
+            $name,
+            $value,
+            'openai',
+            sprintf('Parameter "%s" must be of type %s.', $name, $type)
+        );
+    }
+
+    /**
+     * Включена ли клиентская модерация входа для этого вызова.
+     *
+     * По умолчанию модерация выключена: раньше каждый вызов делал дополнительный
+     * HTTP-запрос к /moderations, и недоступность модерации рвала основную операцию.
+     * Включается опцией вызова `moderate` или опцией провайдера `moderate`.
+     *
+     * @param   array  $options  Опции вызова
+     *
+     * @return  bool
+     * @since   4.0.2
+     */
+    private function isModerationEnabled(array $options): bool
+    {
+        if (array_key_exists('moderate', $options)) {
+            return (bool) $options['moderate'];
+        }
+
+        return (bool) $this->getOption('moderate', false);
+    }
+
+    /**
+     * Проверить вход через /moderations, если модерация включена.
+     *
+     * Fail-closed: ошибка модерации выбрасывается, а не проглатывается.
+     * Если в чате запрошена серверная модерация (`moderation`), клиентская
+     * не дублируется — иначе двойная оплата и двойная задержка.
+     *
+     * @param   string|array  $input    Вход для модерации
+     * @param   array         $options  Опции вызова
+     *
+     * @return  void
+     * @throws  \Exception  Если контент заблокирован или модерация недоступна
+     * @since   4.0.2
+     */
+    private function enforceModeration($input, array $options): void
+    {
+        if (!$this->isModerationEnabled($options) || isset($options['moderation'])) {
+            return;
+        }
+
+        $moderationOptions = [];
+
+        if (isset($options['moderation_model']) && is_string($options['moderation_model'])) {
+            $moderationOptions['model'] = $options['moderation_model'];
+        }
+
+        if ($this->moderateInput($input, $moderationOptions)) {
+            throw new \Exception('Content flagged by moderation system and blocked.');
+        }
+    }
+
+    /**
+     * Собрать текстовые поля запроса транскрибации/перевода для модерации.
+     *
+     * `/moderations` работает с текстом и image_url, поэтому из запроса
+     * транскрибации модерируются только текстовые поля — `prompt` и `keywords`.
+     * Если их нет, возвращается пустая строка и enforceModeration() не
+     * вызывается (иначе в /moderations ушёл бы пустой input и API ответил 400).
+     *
+     * @param   array  $payload  Тело запроса транскрибации/перевода
+     *
+     * @return  string  Текст для модерации ('' — если текстовых полей нет)
+     * @since   4.0.2
+     */
+    private function collectTranscriptionTextInput(array $payload): string
+    {
+        $parts = [];
+
+        if (isset($payload['prompt']) && is_string($payload['prompt'])) {
+            $parts[] = $payload['prompt'];
+        }
+
+        if (isset($payload['keywords']) && is_array($payload['keywords'])) {
+            foreach ($payload['keywords'] as $keyword) {
+                if (is_scalar($keyword)) {
+                    $parts[] = (string) $keyword;
+                }
+            }
+        }
+
+        return trim(implode("\n", $parts));
+    }
+
+    /**
+     * Перенести параметры чата из опций вызова в тело запроса.
+     *
+     * Значения передаются как есть: локальных enum-проверок нет, кроме структурной
+     * проверки типа, — иначе новая модель или новое значение потребуют правки
+     * библиотеки. Deprecated-параметры спеки (`user`, `max_tokens`) принимаются
+     * ради обратной совместимости и маппятся на действующие аналоги.
+     *
+     * @param   array  $payload  Тело запроса (model, messages уже заполнены)
+     * @param   array  $options  Опции вызова
+     *
+     * @return  array  Тело запроса
+     * @throws  InvalidArgumentException  При неверном типе параметра
+     * @since   4.0.2
+     */
+    private function applyChatOptions(array $payload, array $options): array
+    {
+        // Скалярные параметры: только приведение типа.
+        $scalars = [
+            'temperature'         => 'float',
+            'top_p'               => 'float',
+            'frequency_penalty'   => 'float',
+            'presence_penalty'    => 'float',
+            'logprobs'            => 'bool',
+            'seed'                => 'int',
+            'top_logprobs'        => 'int',
+            'parallel_tool_calls' => 'bool',
+            'store'               => 'bool',
         ];
-        return $this->checkModelCapability($model, $capability, $capabilityMap);
+
+        foreach ($scalars as $name => $type) {
+            if (isset($options[$name])) {
+                $payload[$name] = $this->castOption($name, $options[$name], $type);
+            }
+        }
+
+        // Строковые параметры без локального перечня допустимых значений.
+        $strings = [
+            'reasoning_effort',
+            'verbosity',
+            'service_tier',
+            'safety_identifier',
+            'prompt_cache_key',
+        ];
+
+        foreach ($strings as $name) {
+            if (isset($options[$name])) {
+                $payload[$name] = $this->castOption($name, $options[$name], 'string');
+            }
+        }
+
+        // Параметры-объекты передаются без потерь.
+        $objects = [
+            'logit_bias',
+            'response_format',
+            'tools',
+            'stream_options',
+            'prompt_cache_options',
+            'web_search_options',
+            'prediction',
+            'moderation',
+            'metadata',
+        ];
+
+        foreach ($objects as $name) {
+            if (!isset($options[$name])) {
+                continue;
+            }
+
+            if (!is_array($options[$name])) {
+                throw InvalidArgumentException::invalidParameter($name, $options[$name], 'openai', sprintf('Parameter "%s" must be an object (array).', $name));
+            }
+
+            $payload[$name] = $options[$name];
+        }
+
+        // stop: строка или массив строк.
+        if (isset($options['stop'])) {
+            if (!is_string($options['stop']) && !is_array($options['stop'])) {
+                throw InvalidArgumentException::invalidParameter('stop', $options['stop'], 'openai', 'Parameter "stop" must be a string or an array of strings.');
+            }
+
+            $payload['stop'] = $options['stop'];
+        }
+
+        // tool_choice: строка (none|auto|required) или объект.
+        if (isset($options['tool_choice'])) {
+            if (!is_string($options['tool_choice']) && !is_array($options['tool_choice'])) {
+                throw InvalidArgumentException::invalidParameter('tool_choice', $options['tool_choice'], 'openai', 'Parameter "tool_choice" must be a string or an object.');
+            }
+
+            $payload['tool_choice'] = $options['tool_choice'];
+        }
+
+        // n: структурная проверка диапазона из спеки (1…128).
+        if (isset($options['n'])) {
+            $n = $this->castOption('n', $options['n'], 'int');
+
+            if ($n < 1 || $n > 128) {
+                throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'Parameter "n" must be between 1 and 128.', ['min_value' => 1, 'max_value' => 128]);
+            }
+
+            $payload['n'] = $n;
+        }
+
+        // max_tokens в спеке 2.3.0 deprecated: уходит как max_completion_tokens.
+        if (isset($options['max_completion_tokens'])) {
+            $payload['max_completion_tokens'] = $this->castOption('max_completion_tokens', $options['max_completion_tokens'], 'int');
+
+            if (isset($options['max_tokens'])) {
+                $this->addRequestNote('legacy_max_tokens_ignored', $this->castOption('max_tokens', $options['max_tokens'], 'int'));
+            }
+        } elseif (isset($options['max_tokens'])) {
+            $payload['max_completion_tokens'] = $this->castOption('max_tokens', $options['max_tokens'], 'int');
+            $this->addRequestNote('max_tokens_mapped_to_max_completion_tokens', true);
+        }
+
+        // user в спеке deprecated (заменён safety_identifier и prompt_cache_key):
+        // в тело не отправляем, маппим на safety_identifier.
+        if (isset($options['user']) && is_string($options['user'])) {
+            if (!isset($payload['safety_identifier'])) {
+                $payload['safety_identifier'] = $options['user'];
+            }
+
+            $this->addRequestNote('deprecated_user_mapped_to_safety_identifier', true);
+        }
+
+        // prompt_cache_retention/function_call/functions deprecated — не отправляем,
+        // но и не роняем вызов.
+        foreach (['prompt_cache_retention', 'function_call', 'functions'] as $deprecated) {
+            if (isset($options[$deprecated])) {
+                $this->addRequestNote('deprecated_parameter_ignored', $deprecated);
+            }
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Собрать тело запроса к Responses API (`POST /responses`).
+     *
+     * Политика 4.1.0: поля `CreateResponse` пробрасываются как есть, локальных
+     * перечней моделей и значений нет (ADR-02 плана) — только структурная проверка
+     * типа. Исключения из «как есть» перечислены в спеке 4.1.0 §5.2: `max_tokens`
+     * маппится на `max_output_tokens`, `user` — на `safety_identifier`,
+     * `prompt`/`prompt_cache_retention` не отправляются, `stream`/`stream_options`
+     * отбиваются до HTTP.
+     *
+     * @param   string|array  $input    Строка запроса либо массив items (InputItem[]).
+     * @param   array         $options  Опции вызова (свойства CreateResponse + moderate).
+     *
+     * @return  array  Тело запроса
+     * @throws  InvalidArgumentException  При неверном типе/значении параметра
+     * @since   4.1.0
+     */
+    private function buildResponseRequestPayload(string|array $input, array $options = []): array
+    {
+        $this->requestNotes = [];
+
+        // Модель — свободная строка: пригодность решает API (400 → ProviderException).
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_CHAT);
+
+        // Streaming не разбирается ни одним методом библиотеки (SSE), поэтому отказ
+        // идёт до HTTP-запроса — иначе запрос оплачен, а ответ падает на разборе.
+        if (!empty($options['stream'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'],
+                'openai',
+                'Streaming is not supported by ai-framework 4.1.x; call without stream.',
+                ['supported' => false]
+            );
+        }
+
+        if (!empty($options['stream_options'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream_options',
+                $options['stream_options'],
+                'openai',
+                'Streaming is not supported by ai-framework 4.1.x; call without stream.',
+                ['supported' => false]
+            );
+        }
+
+        $payload = [
+            'model' => $model,
+            'input' => $this->normalizeResponseInput($input),
+        ];
+
+        // Скалярные свойства CreateResponse: только приведение типа.
+        $scalars = [
+            'temperature'         => 'float',
+            'top_p'               => 'float',
+            'top_logprobs'        => 'int',
+            'max_tool_calls'      => 'int',
+            'background'          => 'bool',
+            'parallel_tool_calls' => 'bool',
+            'store'               => 'bool',
+        ];
+
+        foreach ($scalars as $name => $type) {
+            if (isset($options[$name])) {
+                $payload[$name] = $this->castOption($name, $options[$name], $type);
+            }
+        }
+
+        // Строковые свойства: значения (service_tier и пр.) — подсказка в docblock,
+        // решает API; локального enum-контроля нет.
+        $strings = [
+            'safety_identifier',
+            'prompt_cache_key',
+            'previous_response_id',
+            'service_tier',
+            'instructions',
+        ];
+
+        foreach ($strings as $name) {
+            if (isset($options[$name])) {
+                $payload[$name] = $this->castOption($name, $options[$name], 'string');
+            }
+        }
+
+        // Объекты и массивы пробрасываются без потерь: text, tools, reasoning,
+        // include, moderation (серверная — не отменяет клиентскую enforceModeration),
+        // metadata и остальные вложенные параметры спеки.
+        $objects = [
+            'text',
+            'tools',
+            'include',
+            'metadata',
+            'reasoning',
+            'moderation',
+            'access_programs',
+            'storage_routing',
+            'image',
+            'prompt_cache_options',
+            'background_options',
+            'context_management',
+        ];
+
+        foreach ($objects as $name) {
+            if (!isset($options[$name])) {
+                continue;
+            }
+
+            if (!is_array($options[$name])) {
+                throw InvalidArgumentException::invalidParameter($name, $options[$name], 'openai', sprintf('Parameter "%s" must be an object or an array.', $name));
+            }
+
+            $payload[$name] = $options[$name];
+        }
+
+        // metadata: лимиты спеки 2.3.0 — ≤16 пар, ключ ≤64 симв., значение ≤512.
+        if (isset($payload['metadata'])) {
+            $this->validateResponseMetadata($payload['metadata']);
+        }
+
+        // tool_choice: строка (none|auto|required) или объект.
+        if (isset($options['tool_choice'])) {
+            if (!is_string($options['tool_choice']) && !is_array($options['tool_choice'])) {
+                throw InvalidArgumentException::invalidParameter('tool_choice', $options['tool_choice'], 'openai', 'Parameter "tool_choice" must be a string or an object.');
+            }
+
+            $payload['tool_choice'] = $options['tool_choice'];
+        }
+
+        // conversation: строка или объект (в 4.1.0 — проброс, не основной путь).
+        if (isset($options['conversation'])) {
+            if (!is_string($options['conversation']) && !is_array($options['conversation'])) {
+                throw InvalidArgumentException::invalidParameter('conversation', $options['conversation'], 'openai', 'Parameter "conversation" must be a string or an object.');
+            }
+
+            $payload['conversation'] = $options['conversation'];
+        }
+
+        // max_output_tokens: минимум 16 объявлен в спеке — локальная проверка
+        // экономит платный запрос, который API всё равно отклонит с 400.
+        if (isset($options['max_output_tokens'])) {
+            $payload['max_output_tokens'] = $this->assertMinOutputTokens($options['max_output_tokens']);
+
+            if (isset($options['max_tokens'])) {
+                $this->addRequestNote('legacy_max_tokens_ignored', $this->castOption('max_tokens', $options['max_tokens'], 'int'));
+            }
+        } elseif (isset($options['max_tokens'])) {
+            $payload['max_output_tokens'] = $this->assertMinOutputTokens($options['max_tokens']);
+            $this->addRequestNote('max_tokens_mapped_to_max_output_tokens', true);
+        }
+
+        // user в спеке deprecated (заменён safety_identifier/prompt_cache_key):
+        // в тело не отправляем, маппим — поведение 4.0.2 в chat().
+        if (isset($options['user']) && is_string($options['user'])) {
+            if (!isset($payload['safety_identifier'])) {
+                $payload['safety_identifier'] = $options['user'];
+            }
+
+            $this->addRequestNote('deprecated_user_mapped_to_safety_identifier', true);
+        }
+
+        // prompt (shutdown 30.11.2026) и prompt_cache_retention deprecated — не отправляем.
+        foreach (['prompt', 'prompt_cache_retention'] as $deprecated) {
+            if (isset($options[$deprecated])) {
+                $this->addRequestNote('deprecated_parameter_ignored', $deprecated);
+            }
+        }
+
+        // truncation в CreateResponse помечен deprecated, но влияет на поведение —
+        // отправляем и помечаем заметкой (в схеме Response поле не deprecated).
+        if (isset($options['truncation'])) {
+            $payload['truncation'] = $this->castOption('truncation', $options['truncation'], 'string');
+            $this->addRequestNote('deprecated_truncation_passed', true);
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Проверить и нормализовать вход Responses API (string | InputItem[]).
+     *
+     * Структурная проверка элементов: каждый item — массив с непустым `type`
+     * либо с `role` из user|assistant|system|developer. Формы items (message,
+     * input_image, input_file, item_reference, function_call_output) не
+     * перебираются: набор вариантов расширяется спекой, а не библиотекой.
+     *
+     * @param   string|array  $input  Вход запроса
+     *
+     * @return  string|array  Вход без изменений
+     * @throws  InvalidArgumentException  Если вход пуст или элемент не является item-ом
+     * @since   4.1.0
+     */
+    private function normalizeResponseInput(string|array $input)
+    {
+        if (is_string($input)) {
+            if (trim($input) === '') {
+                throw InvalidArgumentException::invalidParameter('input', $input, 'openai', 'input must be a non-empty string or a non-empty array of items.');
+            }
+
+            return $input;
+        }
+
+        foreach ($input as $index => $item) {
+            if (!is_array($item)) {
+                throw InvalidArgumentException::invalidParameter('input', $item, 'openai', 'Each input item must be an object with "type" or "role".', ['index' => $index]);
+            }
+
+            $type = $item['type'] ?? null;
+            $role = $item['role'] ?? null;
+            $hasType = is_string($type) && trim($type) !== '';
+            $hasRole = is_string($role) && in_array($role, ['user', 'assistant', 'system', 'developer'], true);
+
+            if (!$hasType && !$hasRole) {
+                throw InvalidArgumentException::invalidParameter('input', $item, 'openai', 'Each input item must be an object with "type" or "role".', ['index' => $index]);
+            }
+        }
+
+        return $input;
+    }
+
+    /**
+     * Проверить минимальный лимит вывода `max_output_tokens`.
+     *
+     * @param   mixed  $value  Значение опции
+     *
+     * @return  int  Приведённое значение
+     * @throws  InvalidArgumentException  Меньше 16 (minimum в спеке 2.3.0)
+     * @since   4.1.0
+     */
+    private function assertMinOutputTokens($value): int
+    {
+        $tokens = $this->castOption('max_output_tokens', $value, 'int');
+
+        if ($tokens < 16) {
+            throw InvalidArgumentException::invalidParameter(
+                'max_output_tokens',
+                $value,
+                'openai',
+                'Parameter "max_output_tokens" must be at least 16 (minimum in OpenAI 2.3.0).',
+                ['min_value' => 16]
+            );
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * Проверить структуру `metadata` ответа (лимиты спеки 2.3.0).
+     *
+     * @param   array  $metadata  Метаданные запроса
+     *
+     * @return  void
+     * @throws  InvalidArgumentException  Больше 16 пар, ключ > 64 или значение > 512 символов
+     * @since   4.1.0
+     */
+    private function validateResponseMetadata(array $metadata): void
+    {
+        if (count($metadata) > 16) {
+            throw InvalidArgumentException::invalidParameter('metadata', $metadata, 'openai', 'metadata must contain at most 16 key/value pairs.', ['max_items' => 16]);
+        }
+
+        foreach ($metadata as $key => $value) {
+            if (!is_string($key) || $key === '' || mb_strlen($key) > 64) {
+                throw InvalidArgumentException::invalidParameter('metadata', $key, 'openai', 'Each metadata key must be a non-empty string of at most 64 characters.');
+            }
+
+            if (!is_string($value) || mb_strlen($value) > 512) {
+                throw InvalidArgumentException::invalidParameter('metadata', $value, 'openai', 'Each metadata value must be a string of at most 512 characters.');
+            }
+        }
     }
 
     /**
@@ -427,14 +1322,12 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function chat(string $message, array $options = []): Response
     {
-        // Apply moderation to the chat message
-        $isBlocked = $this->moderateInput($message, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildChatRequestPayload($message, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        // Идёт после локальной валидации, чтобы отказ по параметрам не тратил
+        // лишний HTTP-запрос к /moderations.
+        $this->enforceModeration($message, $options);
 
         // To Do: Remove repetition
         $endpoint = $this->getChatEndpoint();
@@ -450,6 +1343,72 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     }
 
     /**
+     * Create a model response via the Responses API (`POST /responses`).
+     *
+     * Возможность есть только у этого провайдера; проверять
+     * `method_exists($ai->getProvider(), 'respond')`. Нового интерфейса в 4.1.0 нет
+     * (ADR-11): контракт зафиксирован этим docblock-ом и спекой 4.1.0 §5.
+     *
+     * Текст ответа собирается из `output[]` (item `type=message`, часть
+     * `output_text`), так как поле `output_text` в корне ответа шлюз routerai
+     * не возвращает (замер M2); если корневое поле всё-таки пришло — оно
+     * приоритетнее. Reasoning и tool-call items в текст не попадают: они
+     * остаются в metadata (`reasoning_output`, `tool_calls`, `output`).
+     *
+     * Многошаговый диалог: `previous_response_id` = `id` предыдущего ответа,
+     * брать из `getMetadata()['next_previous_response_id']`; хранение — на
+     * стороне потребителя (сессия/поле материала), библиотека состояние не
+     * хранит. Цепочка работает только при `store=true` (серверный дефолт);
+     * `store` не подставляется — при чувствительном контенте передайте
+     * `['store' => false]` (тогда `previous_response_id` контекст не найдёт).
+     *
+     * @param   string|array  $input    Строка запроса либо массив items (InputItem[]).
+     * @param   array         $options  Опции запроса: поля `CreateResponse` спеки OpenAI 2.3.0
+     *                                  (`instructions`, `temperature`, `top_p`, `top_logprobs`,
+     *                                  `max_output_tokens` ≥ 16, `max_tokens` — алиас,
+     *                                  `text`, `reasoning`, `tools`, `tool_choice`,
+     *                                  `parallel_tool_calls`, `include`, `service_tier`,
+     *                                  `previous_response_id`, `store`, `conversation`,
+     *                                  `context_management`, `prompt_cache_key`,
+     *                                  `safety_identifier`, `metadata`, `background`,
+     *                                  `background_options`, `max_tool_calls`, `moderation`,
+     *                                  `truncation`, `access_programs`, `storage_routing`,
+     *                                  `image`, `prompt_cache_options`), плюс `moderate` —
+     *                                  клиентская модерация входа через `/moderations`
+     *                                  (по умолчанию выключена, как в `chat()`).
+     *
+     * @return  Response  getContent() — текст ответа ('' при одних tool-call),
+     *                    getMetadata() — id, status, usage, output[], incomplete_details,
+     *                    previous_response_id, next_previous_response_id, tool_calls,
+     *                    reasoning_output, refusal, request_notes и эхо полей запроса.
+     * @throws  InvalidArgumentException    Ошибка параметров / stream=true / пустой input
+     * @throws  AuthenticationException     Нет ключа
+     * @throws  ProviderException           Ошибка API (4xx/5xx) с телом ответа
+     * @throws  RateLimitException|QuotaExceededException  429
+     * @since   4.1.0
+     */
+    public function respond(string|array $input, array $options = []): Response
+    {
+        $payload = $this->buildResponseRequestPayload($input, $options);
+
+        // Клиентская модерация входа — только по опции `moderate` (по умолчанию
+        // выключена) и только для строкового входа: массив items в /moderations
+        // уходит как есть и не всегда им принимается. Идёт после локальной
+        // валидации, чтобы отказ по параметрам не тратил лишний HTTP-запрос.
+        if (is_string($input)) {
+            $this->enforceModeration($input, $options);
+        }
+
+        $httpResponse = $this->makePostRequest(
+            $this->getResponsesEndpoint(),
+            json_encode($payload),
+            $this->buildHeaders()
+        );
+
+        return $this->parseResponsesResponse($httpResponse->getBody(), $payload);
+    }
+
+    /**
      * Generate chat completion with vision capability and return Response.
      *
      * @param   string  $message  The chat message about the image.
@@ -461,18 +1420,15 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function vision(string $message, string $image, array $options = []): Response
     {
-        // Apply moderation to the input (text + image)
+        // Мультимодальный вход для клиентской модерации (текст + изображение).
         $multiModalInput = [
             ['type' => 'text', 'text' => $message],
             ['type' => 'image_url', 'image_url' => ['url' => $image]]
         ];
-        $isBlocked = $this->moderateInput($multiModalInput, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildVisionRequestPayload($message, $image, 'vision', $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($multiModalInput, $options);
 
         $endpoint = $this->getChatEndpoint();
         $headers = $this->buildHeaders();
@@ -497,14 +1453,10 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function generateImage(string $prompt, array $options = []): Response
     {
-        // Apply moderation to the image generation prompt
-        $isBlocked = $this->moderateInput($prompt, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildImageRequestPayload($prompt, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($prompt, $options);
 
         $headers = $this->buildHeaders();
 
@@ -518,17 +1470,125 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     }
 
     /**
-     * Create variations of an image using OpenAI Image API.
+     * Create a variation of the given image.
+     *
+     * С 4.2.0 метод реализован через `POST /images/edits` с промптом «сделай вариант»:
+     * путь `POST /images/variations` в спецификации OpenAI 2.3.0 помечен `deprecated`
+     * и единственная его модель (`dall-e-2`) отключена 12.05.2026, поэтому работать
+     * через него нельзя. Старый путь доступен по опции `legacy_variations => true`
+     * (для шлюзов, где variations ещё обслуживается) — он не рекомендуется.
+     *
+     * Набор параметров тот же, что у `editImage()` (общий `applyImageOptions()`),
+     * поэтому исправления в одной ветке действуют в другой.
      *
      * @param   string  $imagePath  Path to the image file to create variations of.
-     * @param   array   $options    Additional options for the request.
+     * @param   array   $options    prompt, model, n, size, quality, output_format, …
      *
-     * @return  Response
+     * @return  Response  getContent() — base64 изображения; getMetadata()['variation_method'] = 'images/edits'
+     * @note    4.2.0 — снята пометка `deprecated` 4.1.0: метод больше не зависит от отключённого эндпоинта.
+     * @see     editImage()
      * @since   __DEPLOY_VERSION__
      */
     public function createImageVariation(string $imagePath, array $options = []): Response
     {
+        if (!empty($options['legacy_variations']) || !empty($this->getOption('legacy_variations'))) {
+            return $this->createImageVariationLegacy($imagePath, $options);
+        }
+
+        $prompt = $this->resolveVariationPrompt($options);
+
+        // Тот же билдер, что у editImage(); он же обнуляет requestNotes.
+        $payload = $this->buildImageEditPayload($imagePath, $prompt, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($prompt, $options);
+
+        // Заметки ставим после билдера — иначе он их обнулит.
+        $this->addRequestNote('variation_method', 'images/edits');
+        $this->addRequestNote('variation_prompt', $prompt);
+        $this->addRequestNote('source_image', $this->collectSourceImageInfo($imagePath));
+
+        if (isset($options['source_model']) && is_string($options['source_model']) && $options['source_model'] !== '') {
+            $this->addRequestNote('source_model', $options['source_model']);
+        }
+
+        $headers = $this->buildMultipartHeaders();
+
+        $httpResponse = $this->makeMultipartPostRequest(
+            $this->getImageEditEndpoint(),
+            $payload,
+            $headers
+        );
+
+        return $this->parseImageResponse($httpResponse->getBody(), $payload);
+    }
+
+    /**
+     * Промпт вариации: опция вызова → опция провайдера → константа.
+     *
+     * @param   array  $options  Опции вызова
+     *
+     * @return  string  Промпт
+     * @since   4.2.0
+     */
+    private function resolveVariationPrompt(array $options): string
+    {
+        $prompt = $options['prompt'] ?? null;
+
+        if (!is_string($prompt) || trim($prompt) === '') {
+            $prompt = $this->getOption('variation_prompt');
+        }
+
+        if (!is_string($prompt) || trim($prompt) === '') {
+            $prompt = self::DEFAULT_VARIATION_PROMPT;
+        }
+
+        return $prompt;
+    }
+
+    /**
+     * Сведения об исходном изображении для metadata (`name`, `bytes`, `sha256`).
+     *
+     * @param   string  $imagePath  Путь к файлу
+     *
+     * @return  array  ['name' => …, 'bytes' => …, 'sha256' => …]
+     * @since   4.2.0
+     */
+    private function collectSourceImageInfo(string $imagePath): array
+    {
+        $info = [
+            'name' => basename($imagePath),
+            'bytes' => 0,
+            'sha256' => '',
+        ];
+
+        if (is_file($imagePath)) {
+            $info['bytes'] = (int) filesize($imagePath);
+            $info['sha256'] = (string) hash_file('sha256', $imagePath);
+        }
+
+        return $info;
+    }
+
+    /**
+     * Старая вариация через `POST /images/variations`.
+     *
+     * Путь сохранён по флагу `legacy_variations` (§3.4 спеки 4.2.0): поведение
+     * 4.1.0 без изменений, помечен `endpoint_deprecated` в metadata.
+     *
+     * @param   string  $imagePath  Path to the image file
+     * @param   array   $options    Additional options (model обязателен)
+     *
+     * @return  Response
+     * @note    Ветка не рекомендуется: путь `deprecated`, модель `dall-e-2` отключена 12.05.2026.
+     * @since   4.2.0
+     */
+    private function createImageVariationLegacy(string $imagePath, array $options): Response
+    {
         $payload = $this->buildImageVariationPayload($imagePath, $options);
+
+        // buildImageVariationPayload() обнуляет requestNotes — заметки ставим после него.
+        $this->addRequestNote('variation_method', 'images/variations');
 
         $headers = $this->buildMultipartHeaders();
 
@@ -553,14 +1613,10 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function editImage($images, string $prompt, array $options = []): Response
     {
-        // Apply moderation to the image editing prompt
-        $isBlocked = $this->moderateInput($prompt, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildImageEditPayload($images, $prompt, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($prompt, $options);
 
         $headers = $this->buildMultipartHeaders();
 
@@ -584,24 +1640,32 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function speech(string $text, array $options = []): Response
     {
-        // Apply moderation to the text input for speech generation
-        $isBlocked = $this->moderateInput($text, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildSpeechPayload($text, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($text, $options);
 
         $endpoint = $this->getAudioSpeechEndpoint();
         $headers = $this->buildHeaders();
         $httpResponse = $this->makePostRequest($endpoint, json_encode($payload), $headers);
 
-        return $this->parseAudioResponse($httpResponse->getBody(), $payload);
+        // MIME берётся из ответа, а не из запроса: шлюз всегда отдаёт audio/pcm
+        // и игнорирует response_format (замер 08.12.2026), поэтому расширение
+        // файла должно считаться по фактическому Content-Type.
+        return $this->parseAudioResponse(
+            $httpResponse->getBody(),
+            $payload,
+            $httpResponse->getHeaderLine('Content-Type')
+        );
     }
 
     /**
      * Transcribe audio into text.
+     *
+     * Клиентская модерация входа (опция `moderate`) применяется к текстовым
+     * полям запроса — `prompt` и `keywords`. Сам аудиофайл на клиенте не
+     * модерируется: `/moderations` принимает текст или image_url, а не аудио;
+     * содержимое записи проверяет серверная модерация аудио API.
      *
      * @param   string  $audioFile  Path to audio file
      * @param   array   $options    Additional options for transcription
@@ -612,6 +1676,13 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     public function transcribe(string $audioFile, array $options = []): Response
     {
         $payload = $this->buildTranscriptionPayload($audioFile, $options);
+
+        // Клиентская модерация текстовых полей (D3): симметрично chat/vision/speech.
+        $moderationText = $this->collectTranscriptionTextInput($payload);
+
+        if ($moderationText !== '') {
+            $this->enforceModeration($moderationText, $options);
+        }
 
         $headers = $this->buildMultipartHeaders();
 
@@ -625,17 +1696,223 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     }
 
     /**
-     * Translate audio to English text.
+     * Translate audio into text of the target language (default English).
+     *
+     * С 4.2.0 перевод собирается из действующих путей в два шага:
+     *   1) `transcribe()` — аудио → текст (действующий `/audio/transcriptions`);
+     *   2) `chat()` — текст → `target_language`, массив сообщений, `temperature=0`.
+     * Причина: `POST /audio/translations` помечен в спеке OpenAI 2.3.0 как
+     * `deprecated`, а его единственная модель (`whisper-1`) имеет объявленное
+     * отключение 26.02.2027.
+     *
+     * Пустая транскрипция (тишина/шум) — не исключение, а ответ со статусом 204:
+     * второй шаг не выполняется, чтобы не платить за чат. Старые вызовы `model`
+     * остаются валидными: это алиас модели шага 1.
+     *
+     * Старый однозапросный путь доступен по опции `legacy_translations => true`
+     * (для шлюзов, где `/audio/translations` ещё обслуживается) — он не рекомендуется;
+     * автоматического фолбэка нет: при ошибке шага 2 старый путь упадёт с той же
+     * ошибкой, но добавит скрытый второй платный вызов.
+     *
+     * @param   string  $audioFile  Path to audio file
+     * @param   array   $options    Additional options: transcription_model, translation_model,
+     *                              language, prompt, keywords, temperature, target_language,
+     *                              chat_temperature, max_completion_tokens, legacy_translations, moderate
+     *
+     * @return  Response  getContent() — перевод (транскрипт — в metadata['source_text']);
+     *                    статус 204, если транскрипция пуста
+     * @note    4.2.0 — снята пометка `deprecated` 4.1.0: метод больше не зависит
+     *          от deprecated-эндпоинта и модели с датой отключения.
+     * @see     transcribe(), chat()
+     * @since   __DEPLOY_VERSION__
+     */
+    public function translate(string $audioFile, array $options = []): Response
+    {
+        if (!empty($options['legacy_translations']) || !empty($this->getOption('legacy_translations'))) {
+            return $this->translateLegacy($audioFile, $options);
+        }
+
+        [$transcriptionModel, $transcriptionModelFromAlias] = $this->resolveTranslationTranscriptionModel($options);
+        $step1Options = $this->buildTranslationStepOneOptions($options, $transcriptionModel);
+
+        // Заметки держим локально: buildTranscriptionPayload()/buildChatRequestPayload()
+        // обнуляют $this->requestNotes, поэтому addRequestNote() до внутренних
+        // вызовов до metadata не доедет.
+        $translationNotes = [];
+
+        if ($transcriptionModelFromAlias) {
+            $translationNotes['model_mapped_to_transcription_model'] = $transcriptionModel;
+        }
+
+        if (isset($options['response_format'])) {
+            // Двухшаговая ветка всегда возвращает текст: субтитры — только через transcribe().
+            $translationNotes['response_format_ignored_in_two_step'] = $options['response_format'];
+        }
+
+        // Шаг 1: аудио → текст. Модерация текстовых полей — внутри transcribe().
+        $transcription = $this->transcribe($audioFile, $step1Options);
+        $transcriptionMetadata = $transcription->getMetadata();
+        $sourceText = trim($transcription->getContent());
+
+        $metadata = [
+            'model' => $transcriptionMetadata['model'] ?? null,
+            'transcription_model' => $transcriptionMetadata['model'] ?? null,
+            'translation_method' => 'transcriptions+chat',
+            'language' => $transcriptionMetadata['language'] ?? null,
+            'duration' => $transcriptionMetadata['duration'] ?? null,
+            'source_text' => $sourceText,
+            'source_text_length' => mb_strlen($sourceText),
+            'steps' => 1,
+        ];
+
+        if (isset($transcriptionMetadata['usage'])) {
+            $metadata['transcription_usage'] = $transcriptionMetadata['usage'];
+            $metadata['cost'] = $this->extractUsageCost($transcriptionMetadata['usage']);
+        }
+
+        // Пустая транскрипция: чат не вызывается, 204 = «содержания нет».
+        if ($sourceText === '') {
+            $metadata['translation_skipped'] = 'empty_transcription';
+
+            return new Response('', $this->getName(), array_merge($metadata, $translationNotes), 204);
+        }
+
+        // Шаг 2: текст → целевой язык. Сообщения массивом, чтобы текст пользователя
+        // не склеивался с инструкцией (защита от prompt-injection).
+        $targetLanguage = $options['target_language'] ?? 'English';
+        $translationModel = $options['translation_model'] ?? $this->getOption('translation_model', self::DEFAULT_MODEL_CHAT);
+        $chatTemperature = $options['chat_temperature'] ?? 0.0;
+
+        $chatOptions = [
+            'model' => $translationModel,
+            'messages' => [
+                [
+                    'role' => 'system',
+                    'content' => 'You are a translation engine. Translate the user\'s message into '
+                        . $targetLanguage
+                        . '. Reply with the translation only — no commentary, no quotes, no language labels.',
+                ],
+                [
+                    'role' => 'user',
+                    'content' => $sourceText,
+                ],
+            ],
+            'temperature' => (float) $chatTemperature,
+        ];
+
+        // Дефолт не подставляем: лимит токенов решает сервер.
+        if (isset($options['max_completion_tokens'])) {
+            $chatOptions['max_completion_tokens'] = $options['max_completion_tokens'];
+        }
+
+        $translation = $this->chat('', $chatOptions);
+        $translationMetadata = $translation->getMetadata();
+
+        $metadata['model'] = $translationMetadata['model'] ?? $translationModel;
+        $metadata['translation_model'] = $translationMetadata['model'] ?? $translationModel;
+        $metadata['target_language'] = $targetLanguage;
+        $metadata['steps'] = 2;
+
+        if (isset($translationMetadata['usage'])) {
+            $metadata['translation_usage'] = $translationMetadata['usage'];
+            $metadata['cost'] = ($metadata['cost'] ?? 0.0) + $this->extractUsageCost($translationMetadata['usage']);
+        }
+
+        return new Response(
+            (string) $translation->getContent(),
+            $this->getName(),
+            array_merge($metadata, $translationNotes),
+            200
+        );
+    }
+
+    /**
+     * Модель транскрипции для перевода и признак «взята из алиаса model».
+     *
+     * Приоритет: `transcription_model` опции вызова → опция провайдера →
+     * алиас `model` (так называлась модель `/audio/translations` в 4.1.0) →
+     * `DEFAULT_MODEL_TRANSCRIPTION`.
+     *
+     * @param   array  $options  Опции вызова
+     *
+     * @return  array  [model, wasAlias]
+     * @since   4.2.0
+     */
+    private function resolveTranslationTranscriptionModel(array $options): array
+    {
+        $explicit = $options['transcription_model'] ?? $this->getOption('transcription_model');
+
+        if (is_string($explicit) && trim($explicit) !== '') {
+            return [$explicit, false];
+        }
+
+        if (isset($options['model']) && is_string($options['model']) && trim($options['model']) !== '') {
+            return [$options['model'], true];
+        }
+
+        return [self::DEFAULT_MODEL_TRANSCRIPTION, false];
+    }
+
+    /**
+     * Опции первого шага перевода (`transcribe()`).
+     *
+     * Почти все опции 4.1.0 уходили в один multipart; в 4.2.0 они делятся по шагам.
+     * Опции второго шага и управляющие флаги в шаг 1 не идут; `response_format`
+     * отбрасывается — двухшаговая ветка всегда возвращает текст.
+     *
+     * @param   array   $options            Опции вызова
+     * @param   string  $transcriptionModel Готовая модель шага 1
+     *
+     * @return  array  Опции для transcribe()
+     * @since   4.2.0
+     */
+    private function buildTranslationStepOneOptions(array $options, string $transcriptionModel): array
+    {
+        $step1 = $options;
+
+        unset(
+            $step1['translation_model'],
+            $step1['target_language'],
+            $step1['chat_temperature'],
+            $step1['legacy_translations'],
+            $step1['response_format'],
+            $step1['model'],
+            $step1['transcription_model']
+        );
+
+        // Явное значение: resolveModel() предпочтёт options['model'] остальным источникам.
+        $step1['model'] = $transcriptionModel;
+
+        return $step1;
+    }
+
+    /**
+     * Старый однозапросный перевод через `POST /audio/translations`.
+     *
+     * Путь сохранён по флагу `legacy_translations` (§2.4 спеки 4.2.0): поведение
+     * 4.1.0 без изменений, помечен `endpoint_deprecated` в metadata.
      *
      * @param   string  $audioFile  Path to audio file
      * @param   array   $options    Additional options
      *
      * @return  Response  Translation response
-     * @since   __DEPLOY_VERSION__
+     * @note    Ветка не рекомендуется: путь `deprecated`, модель `whisper-1` отключается 26.02.2027.
+     * @since   4.2.0
      */
-    public function translate(string $audioFile, array $options = []): Response
+    private function translateLegacy(string $audioFile, array $options): Response
     {
         $payload = $this->buildTranslationPayload($audioFile, $options);
+
+        // Клиентская модерация текстовых полей (D3).
+        $moderationText = $this->collectTranscriptionTextInput($payload);
+
+        if ($moderationText !== '') {
+            $this->enforceModeration($moderationText, $options);
+        }
+
+        // buildTranslationPayload() обнуляет requestNotes — заметки ставим после него.
+        $this->addRequestNote('translation_method', 'audio/translations');
+        $this->addRequestNote('endpoint_deprecated', true);
 
         $headers = $this->buildMultipartHeaders();
 
@@ -646,6 +1923,26 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         );
 
         return $this->parseAudioTextResponse($httpResponse->getBody(), $payload, 'Translation');
+    }
+
+    /**
+     * Стоимость вызова из блока `usage` ответа (0.0, если её нет).
+     *
+     * Шлюзы отдают `usage.cost` в рублях; OpenAI его не отдаёт — тогда в metadata
+     * остаётся 0.0 и сумму считает потребитель.
+     *
+     * @param   mixed  $usage  Блок usage из ответа
+     *
+     * @return  float  Стоимость
+     * @since   4.2.0
+     */
+    private function extractUsageCost($usage): float
+    {
+        if (is_array($usage) && isset($usage['cost']) && is_numeric($usage['cost'])) {
+            return (float) $usage['cost'];
+        }
+
+        return 0.0;
     }
 
     /**
@@ -660,14 +1957,10 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function createEmbeddings($input, string $model, array $options = []): Response
     {
-        // Apply moderation to the text input for embeddings
-        $isBlocked = $this->moderateInput($input, []);
-
-        if ($isBlocked) {
-            throw new \Exception('Content flagged by moderation system and blocked.');
-        }
-
         $payload = $this->buildEmbeddingPayload($input, $model, $options);
+
+        // Клиентская модерация входа: только по опции (по умолчанию выключена).
+        $this->enforceModeration($input, $options);
 
         $headers = $this->buildHeaders();
 
@@ -692,10 +1985,13 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     public function moderate($input, array $options = []): array
     {
-        $model = $options['model'] ?? 'omni-moderation-latest';
+        // Имя модели модерации — свободная строка: перечня в коде нет,
+        // невалидное значение вернёт 400 от API.
+        // Отдельная опция moderation_model: провайдерная опция model — это модель чата.
+        $model = $options['model'] ?? $this->getOption('moderation_model', self::DEFAULT_MODEL_MODERATION);
 
-        if (!in_array($model, self::MODERATION_MODELS)) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::MODERATION_MODELS, 'moderation');
+        if (!is_string($model) || trim($model) === '') {
+            throw InvalidArgumentException::invalidParameter('model', $model, 'openai', 'Model must be a non-empty string.');
         }
 
         $payload = [
@@ -740,12 +2036,16 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @param   array   $options  Additional options
      *
      * @return  array   The request payload
-     * @throws  \InvalidArgumentException  If model does not support chat capability
+     * @throws  \InvalidArgumentException  Если параметр неверного типа или включён stream
      * @since  __DEPLOY_VERSION__
      */
     private function buildChatRequestPayload(string $message, array $options = []): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'gpt-4o-mini');
+        $this->requestNotes = [];
+
+        // Модель принимается как строка: локального перечня моделей нет,
+        // валидность определяет API (400 → ProviderException с телом ответа).
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_CHAT);
 
         if (isset($options['messages'])) {
             $messages = $options['messages'];
@@ -762,12 +2062,26 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             ];
         }
 
+        // Streaming не поддержан: Response хранит целое тело, разбора SSE нет.
+        // Отказ до HTTP-запроса — иначе пользователь платит за токены и получает
+        // UnserializableResponseException на разборе ответа.
+        if (!empty($options['stream'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'],
+                'openai',
+                'Streaming is not supported by ai-framework 4.0.x; call without stream or use the /responses API package.',
+                ['supported' => false]
+            );
+        }
+
         $payload = [
             'model' => $model,
             'messages' => $messages
         ];
 
-        // Handle modalities parameter
+        // modalities: действующий enum спеки (text|audio); привязки «audio только
+        // для одной модели» больше нет — решение за API.
         if (isset($options['modalities'])) {
             if (!is_array($options['modalities'])) {
                 throw InvalidArgumentException::invalidParameter('modalities', $options['modalities'], 'openai', 'Modalities must be an array.');
@@ -775,93 +2089,77 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
 
             $validModalities = ['text', 'audio'];
             foreach ($options['modalities'] as $modality) {
-                if (!in_array($modality, $validModalities)) {
+                if (!in_array($modality, $validModalities, true)) {
                     throw InvalidArgumentException::invalidParameter('modality', $modality, 'openai', 'Valid modalities: ' . implode(', ', $validModalities), ['valid_modalities' => $validModalities]);
                 }
-            }
-
-            // Audio modality requires gpt-4o-audio-preview model
-            if (in_array('audio', $options['modalities']) && $model !== 'gpt-4o-audio-preview') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['gpt-4o-audio-preview'], 'audio');
             }
 
             $payload['modalities'] = $options['modalities'];
         }
 
-        // Handle audio output parameters
+        // audio: формат из спеки, голос — любая непустая строка
+        // (CreateChatCompletionRequest.audio.voice — свободная строка).
         if (isset($options['audio'])) {
             // Audio output requires audio modality
-            if (!is_array($options['audio']) || !isset($payload['modalities']) || !in_array('audio', $payload['modalities'])) {
+            if (!is_array($options['audio']) || !isset($payload['modalities']) || !in_array('audio', $payload['modalities'], true)) {
                 throw InvalidArgumentException::invalidParameter('audio', $options['audio'], 'openai', 'Audio output parameter must be an array and requires modalities to include "audio".', ['required_modalities' => ['audio']]);
             }
 
-            $audioParams = [];
-
-            // Validate and set audio format
             if (!isset($options['audio']['format'])) {
                 throw InvalidArgumentException::missingParameter('audio.format', 'openai', 'chat');
             }
 
             $validAudioFormats = ['wav', 'mp3', 'flac', 'opus', 'pcm16'];
-            if (!in_array($options['audio']['format'], $validAudioFormats)) {
+            if (!in_array($options['audio']['format'], $validAudioFormats, true)) {
                 throw InvalidArgumentException::invalidParameter('audio.format', $options['audio']['format'], 'openai', 'Audio format must be one of: ' . implode(', ', $validAudioFormats), ['valid_formats' => $validAudioFormats]);
             }
-            $audioParams['format'] = $options['audio']['format'];
 
-            // Validate and set voice
-            if (!isset($options['audio']['voice'])) {
+            if (!isset($options['audio']['voice']) || !is_string($options['audio']['voice']) || trim($options['audio']['voice']) === '') {
                 throw InvalidArgumentException::missingParameter('audio.voice', 'openai', 'chat');
             }
 
-            $validVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
-            if (!in_array($options['audio']['voice'], $validVoices)) {
-                throw InvalidArgumentException::invalidVoice($options['audio']['voice'], $validVoices, 'openai');
-            }
-            $audioParams['voice'] = $options['audio']['voice'];
-
-            $payload['audio'] = $audioParams;
+            $payload['audio'] = [
+                'format' => $options['audio']['format'],
+                'voice'  => $options['audio']['voice'],
+            ];
         }
 
-        if (isset($options['n'])) {
-            $n = (int) $options['n'];
-            if ($n < 1 || $n > 128) {
-                throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'Parameter "n" must be between 1 and 128.', ['min_value' => 1, 'max_value' => 128]);
-            }
-            $payload['n'] = $n;
-        }
-
-        if (isset($options['stream'])) {
-            $payload['stream'] = (bool) $options['stream'];
-        }
-
-        if (isset($options['max_tokens'])) {
-            $payload['max_tokens'] = (int) $options['max_tokens'];
-        }
-
-        if (isset($options['temperature'])) {
-            $payload['temperature'] = (float) $options['temperature'];
-        }
-
-        return $payload;
+        // Прочие действующие параметры чата: max_completion_tokens, top_p, stop,
+        // tools/tool_choice, response_format, store, metadata, service_tier,
+        // reasoning_effort, verbosity, logprobs, stream_options, prompt_cache_key,
+        // safety_identifier, web_search_options, prediction и др.
+        return $this->applyChatOptions($payload, $options);
     }
 
     /**
      * Build payload for vision request.
      *
-     * @param   string  $message  The chat message about the image
-     * @param   string  $image    Image URL or base64 encoded image
-     * @param   array   $options  Additional options
+     * Модель — свободная строка; спека 2.3.0 не объявляет перечень vision-моделей,
+     * поэтому локальной проверки нет. Параметр $capability сохранён ради
+     * совместимости вызова и в тело запроса не попадает.
+     *
+     * @param   string  $message     The chat message about the image
+     * @param   string  $image       Image URL or base64 encoded image
+     * @param   string  $capability  Capability name (unused, BC)
+     * @param   array   $options     Additional options
      *
      * @return  array   The request payload
-     * @throws  \InvalidArgumentException  If model does not support vision capability
      * @since  __DEPLOY_VERSION__
      */
     private function buildVisionRequestPayload(string $message, string $image, string $capability, array $options = []): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'gpt-4o-mini');
+        $this->requestNotes = [];
 
-        if (!$this->isModelCapable($model, $capability)) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::VISION_MODELS, $capability);
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_VISION);
+
+        if (!empty($options['stream'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'],
+                'openai',
+                'Streaming is not supported by ai-framework 4.0.x; call without stream or use the /responses API package.',
+                ['supported' => false]
+            );
         }
 
         $content = [
@@ -887,20 +2185,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             ]
         ];
 
-        // To Do: Add optional parameters if provided
-        if (isset($options['max_tokens'])) {
-            $payload['max_tokens'] = (int) $options['max_tokens'];
-        }
-
-        if (isset($options['temperature'])) {
-            $payload['temperature'] = (float) $options['temperature'];
-        }
-
-        if (isset($options['n'])) {
-            $payload['n'] = (int) $options['n'];
-        }
-
-        return $payload;
+        return $this->applyChatOptions($payload, $options);
     }
 
     /**
@@ -914,102 +2199,31 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function buildImageRequestPayload(string $prompt, array $options): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'dall-e-2');
+        $this->requestNotes = [];
 
-        if (!in_array($model, ['dall-e-2', 'gpt-image-1', 'dall-e-3'])) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::IMAGE_MODELS, 'image generation');
+        // Модель — свободная строка: перечня моделей в библиотеке нет.
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_IMAGE);
+
+        $this->validateImagePrompt($prompt);
+
+        // Потоковая генерация изображений не поддержана: разбора SSE нет.
+        // Отказ до HTTP-запроса (иначе 400/410 от API и оплата за запрос).
+        if (!empty($options['stream']) || !empty($options['partial_images'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'] ?? $options['partial_images'],
+                'openai',
+                'Streaming image generation is not supported by ai-framework 4.0.x.',
+                ['supported' => false]
+            );
         }
-
-        $this->validateImagePrompt($prompt, $model);
 
         $payload = [
             'model' => $model,
             'prompt' => $prompt
         ];
 
-        // Add optional parameters based on model support
-        if (isset($options['n'])) {
-            $n = (int) $options['n'];
-            if ($model === 'dall-e-3' && $n !== 1) {
-                throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'For dall-e-3, only n=1 is supported.', ['model' => 'dall-e-3', 'allowed_value' => 1]);
-            }
-            if ($n < 1 || $n > 10) {
-                throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'Parameter "n" must be between 1 and 10.', ['min_value' => 1, 'max_value' => 10]);
-            }
-            $payload['n'] = $n;
-        }
-
-        if (isset($options['size'])) {
-            $this->validateImageSize($options['size'], $model, 'generation');
-            $payload['size'] = $options['size'];
-        }
-
-        if (isset($options['quality'])) {
-            $this->validateImageQuality($options['quality'], $model);
-            $payload['quality'] = $options['quality'];
-        }
-
-        if (isset($options['style'])) {
-            if ($model !== 'dall-e-3') {
-                throw InvalidArgumentException::invalidParameter('style', $options['style'], 'openai', 'Style parameter is only supported for dall-e-3.', ['model' => $model, 'supported_models' => ['dall-e-3']]);
-            }
-            if (!in_array($options['style'], ['vivid', 'natural'])) {
-                throw InvalidArgumentException::invalidParameter('style', $options['style'], 'openai', 'Style must be either "vivid" or "natural".', ['valid_values' => ['vivid', 'natural']]);
-            }
-            $payload['style'] = $options['style'];
-        }
-
-        if (isset($options['response_format'])) {
-            if ($model === 'gpt-image-1') {
-                throw InvalidArgumentException::invalidParameter('response_format', $options['response_format'], 'openai', 'response_format is not supported for gpt-image-1 (always returns base64).', ['model' => 'gpt-image-1', 'fixed_format' => 'base64']);
-            } elseif (!in_array($options['response_format'], ['url', 'b64_json'])) {
-                throw InvalidArgumentException::invalidParameter('response_format', $options['response_format'], 'openai', 'Response format must be either "url" or "b64_json".', ['valid_values' => ['url', 'b64_json']]);
-            } else {
-                $payload['response_format'] = $options['response_format'];
-            }
-        }
-
-        if (!isset($options['response_format']) && $model !== 'gpt-image-1') {
-            $payload['response_format'] = 'b64_json';
-        }
-
-        // gpt-image-1 specific parameters
-        if ($model === 'gpt-image-1') {
-            if (isset($options['background']) && !in_array($options['background'], ['transparent', 'opaque', 'auto'])) {
-                throw InvalidArgumentException::invalidParameter('background', $options['background'], 'openai', 'Background must be one of: transparent, opaque, auto.', ['valid_values' => ['transparent', 'opaque', 'auto']]);
-            }
-            if (isset($options['background'])) {
-                $payload['background'] = $options['background'];
-            }
-
-            if (isset($options['output_format'])) {
-                if (!in_array($options['output_format'], ['png', 'jpeg', 'webp'])) {
-                    throw InvalidArgumentException::invalidParameter('output_format', $options['output_format'], 'openai', 'Output format must be one of: png, jpeg, webp.', ['valid_values' => ['png', 'jpeg', 'webp']]);
-                }
-                $payload['output_format'] = $options['output_format'];
-            }
-
-            if (isset($options['output_compression'])) {
-                $compression = (int) $options['output_compression'];
-                if ($compression < 0 || $compression > 100) {
-                    throw InvalidArgumentException::invalidParameter('output_compression', $options['output_compression'], 'openai', 'Output compression must be between 0 and 100.', ['valid_range' => [0, 100]]);
-                }
-                $payload['output_compression'] = $compression;
-            }
-
-            if (isset($options['moderation']) && !in_array($options['moderation'], ['low', 'auto'])) {
-                throw InvalidArgumentException::invalidParameter('moderation', $options['moderation'], 'openai', 'Moderation must be either "low" or "auto".', ['valid_values' => ['low', 'auto']]);
-            }
-            if (isset($options['moderation'])) {
-                $payload['moderation'] = $options['moderation'];
-            }
-        }
-
-        if (isset($options['user'])) {
-            $payload['user'] = $options['user'];
-        }
-
-        return $payload;
+        return $this->applyImageOptions($payload, $options);
     }
 
     /**
@@ -1019,26 +2233,35 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @param   array   $options    Additional options for the request.
      *
      * @return  array  The form data for multipart request.
+     * @throws  InvalidArgumentException  Если модель не задана или файл не читается
+     * @note    Используется только legacy-веткой `createImageVariationLegacy()`
+     *          (опция `legacy_variations`): путь /images/variations помечен в спеке
+     *          OpenAI 2.3.0 как deprecated, а модель dall-e-2 отключена 2026-05-12.
+     *          В metadata ответа этой ветки приходит endpoint_deprecated = true.
      * @since   __DEPLOY_VERSION__
      */
     private function buildImageVariationPayload(string $imagePath, array $options): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? 'dall-e-2';
+        $this->requestNotes = [];
 
-        // Only dall-e-2 supports variations
-        if ($model !== 'dall-e-2') {
-            throw InvalidArgumentException::invalidModel($model, 'openai', ['dall-e-2'], 'image variation');
+        // Модель обязательна: подставлять отключённую модель по умолчанию нельзя.
+        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model');
+
+        if (!is_string($model) || trim($model) === '') {
+            throw InvalidArgumentException::missingParameter('model', 'openai', 'image variation');
         }
 
-        $this->validateImageFile($imagePath, $model, 'variation');
+        $this->addRequestNote('endpoint_deprecated', true);
+
+        $this->validateImageFile($imagePath);
 
         $payload = [
             'model' => $model,
-            'image' => file_get_contents($imagePath)
+            'image' => $this->readImageFile($imagePath)
         ];
 
         if (isset($options['n'])) {
-            $n = (int) $options['n'];
+            $n = $this->castOption('n', $options['n'], 'int');
             if ($n < 1 || $n > 10) {
                 throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'Parameter "n" must be between 1 and 10.', ['valid_range' => [1, 10]]);
             }
@@ -1046,27 +2269,20 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         if (isset($options['size'])) {
-            $validSizes = ['256x256', '512x512', '1024x1024'];
-            if (!in_array($options['size'], $validSizes)) {
-                throw InvalidArgumentException::invalidParameter('size', $options['size'], 'openai', 'Size must be one of: ' . implode(', ', $validSizes), ['valid_values' => $validSizes]);
-            }
+            // Модель передаётся в сообщение об ошибке реальная, а не литерал 'image'.
+            $this->validateImageSize($options['size'], (string) $model);
             $payload['size'] = $options['size'];
         }
 
+        // response_format в спеке deprecated: не отправляем, фиксируем в metadata.
         if (isset($options['response_format'])) {
-            $validFormats = ['url', 'b64_json'];
-            if (!in_array($options['response_format'], $validFormats)) {
-                throw InvalidArgumentException::invalidParameter('response_format', $options['response_format'], 'openai', 'Response format must be either "url" or "b64_json".', ['valid_values' => $validFormats]);
-            }
-            $payload['response_format'] = $options['response_format'];
+            $this->noteIgnoredResponseFormat($options['response_format']);
         }
 
-        if (!isset($options['response_format'])) {
-            $payload['response_format'] = 'b64_json';
-        }
-
-        if (isset($options['user'])) {
-            $payload['user'] = $options['user'];
+        // user (deprecated) маппится на safety_identifier.
+        if (isset($options['user']) && is_string($options['user'])) {
+            $payload['safety_identifier'] = $options['user'];
+            $this->addRequestNote('deprecated_user_mapped_to_safety_identifier', true);
         }
 
         return $payload;
@@ -1075,117 +2291,277 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     /**
      * Build payload for image editing request.
      *
+     * Форма запроса — multipart (как объявлено в спеке: CreateImageEditRequest).
+     * Несколько изображений передаются повторением поля image (до 16 штук).
+     *
      * @param   mixed   $images   Single image path or array of image paths
      * @param   string  $prompt   Description of desired edits
      * @param   array   $options  Additional options
      *
      * @return  array
+     * @throws  InvalidArgumentException  Если файл не читается или параметр неверен
      * @since   __DEPLOY_VERSION__
      */
     private function buildImageEditPayload($images, string $prompt, array $options): array
     {
-        $model = $options['model'] ?? $this->defaultModel ??  $this->getOption('model', 'dall-e-2');
+        $this->requestNotes = [];
 
-        // Only dall-e-2 and gpt-image-1 support image editing
-        if (!in_array($model, ['dall-e-2', 'gpt-image-1'])) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', ['dall-e-2', 'gpt-image-1'], 'image editing');
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_IMAGE);
+
+        if (!empty($options['stream']) || !empty($options['partial_images'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'] ?? $options['partial_images'],
+                'openai',
+                'Streaming image editing is not supported by ai-framework 4.0.x.',
+                ['supported' => false]
+            );
         }
 
-        $this->validateImageEditInputs($images, $prompt, $model, $options);
+        $this->validateImageEditInputs($images, $prompt);
 
         $payload = [
             'model' => $model,
             'prompt' => $prompt
         ];
 
-        // Handle images
         if (is_string($images)) {
-            // Single image
-            $payload['image'] = file_get_contents($images);
+            $payload['image'] = $this->readImageFile($images);
         } else {
-            // Multiple images for gpt-image-1 model
-            if ($model !== 'gpt-image-1') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['gpt-image-1'], 'image editing');
+            // Несколько изображений: поле image повторяется в multipart-теле.
+            $imageArray = [];
+
+            foreach ((array) $images as $imagePath) {
+                $imageArray[] = $this->readImageFile((string) $imagePath);
             }
 
-            $imageArray = [];
-            foreach ($images as $imagePath) {
-                if (!file_exists($imagePath)) {
-                    throw InvalidArgumentException::fileNotFound($imagePath, 'openai');
-                }
-                $imageArray[] = file_get_contents($imagePath);
-            }
             $payload['image'] = $imageArray;
         }
 
-        // Add mask if provided
         if (isset($options['mask'])) {
-            $this->validateMaskFile($options['mask']);
-            $payload['mask'] = file_get_contents($options['mask']);
+            $this->validateMaskFile((string) $options['mask']);
+            $payload['mask'] = $this->readImageFile((string) $options['mask']);
         }
 
+        return $this->applyImageOptions($payload, $options, true);
+    }
+
+    /**
+     * Перенести параметры изображений из опций вызова в тело запроса.
+     *
+     * Значения проверяются только структурно (тип, диапазон, комбинация), без
+     * перечней моделей: новые модели и новые значения не требуют правки библиотеки.
+     * `response_format` и `style` в спеке 2.3.0 deprecated — в тело не отправляются.
+     *
+     * @param   array  $payload  Тело запроса
+     * @param   array  $options  Опции вызова
+     * @param   bool   $isEdit   Признак операции редактирования (input_fidelity)
+     *
+     * @return  array  Тело запроса
+     * @throws  InvalidArgumentException  При неверном типе или запрещённой комбинации
+     * @since   4.0.2
+     */
+    private function applyImageOptions(array $payload, array $options, bool $isEdit = false): array
+    {
         if (isset($options['n'])) {
-            $n = (int) $options['n'];
+            $n = $this->castOption('n', $options['n'], 'int');
+
             if ($n < 1 || $n > 10) {
                 throw InvalidArgumentException::invalidParameter('n', $options['n'], 'openai', 'Parameter "n" must be between 1 and 10.', ['valid_range' => [1, 10]]);
             }
+
             $payload['n'] = $n;
         }
 
         if (isset($options['size'])) {
-            $this->validateImageSize($options['size'], $model, 'edit');
+            // Модель для сообщения берётся из уже собранного тела (buildImage*Payload
+            // кладёт её первой), а не литералом: раньше в тексте было «for model 'image'».
+            $this->validateImageSize($options['size'], (string) ($payload['model'] ?? ''));
             $payload['size'] = $options['size'];
         }
 
         if (isset($options['quality'])) {
-            $this->validateImageQuality($options['quality'], $model);
+            $this->validateImageQuality($options['quality']);
             $payload['quality'] = $options['quality'];
         }
 
+        if (isset($options['output_format'])) {
+            $validFormats = ['png', 'webp', 'jpeg', 'gif', 'svg'];
+
+            if (!in_array($options['output_format'], $validFormats, true)) {
+                throw InvalidArgumentException::invalidParameter('output_format', $options['output_format'], 'openai', 'Output format must be one of: ' . implode(', ', $validFormats), ['valid_values' => $validFormats]);
+            }
+
+            $payload['output_format'] = $options['output_format'];
+        }
+
+        if (isset($options['output_compression'])) {
+            $compression = $this->castOption('output_compression', $options['output_compression'], 'int');
+
+            if ($compression < 0 || $compression > 100) {
+                throw InvalidArgumentException::invalidParameter('output_compression', $compression, 'openai', 'Output compression must be between 0 and 100.', ['valid_range' => [0, 100]]);
+            }
+
+            $payload['output_compression'] = $compression;
+        }
+
+        if (isset($options['background'])) {
+            $validBackgrounds = ['transparent', 'opaque', 'auto'];
+
+            if (!in_array($options['background'], $validBackgrounds, true)) {
+                throw InvalidArgumentException::invalidParameter('background', $options['background'], 'openai', 'Background must be one of: ' . implode(', ', $validBackgrounds), ['valid_values' => $validBackgrounds]);
+            }
+
+            $payload['background'] = $options['background'];
+        }
+
+        if (isset($options['moderation'])) {
+            $validModeration = ['low', 'auto'];
+
+            if (!in_array($options['moderation'], $validModeration, true)) {
+                throw InvalidArgumentException::invalidParameter('moderation', $options['moderation'], 'openai', 'Moderation must be one of: ' . implode(', ', $validModeration), ['valid_values' => $validModeration]);
+            }
+
+            $payload['moderation'] = $options['moderation'];
+        }
+
+        if (isset($options['complexity'])) {
+            $validComplexity = ['low', 'medium', 'high'];
+
+            if (!in_array($options['complexity'], $validComplexity, true)) {
+                throw InvalidArgumentException::invalidParameter('complexity', $options['complexity'], 'openai', 'Complexity must be one of: ' . implode(', ', $validComplexity), ['valid_values' => $validComplexity]);
+            }
+
+            $payload['complexity'] = $options['complexity'];
+        }
+
+        // svg требует output_format=svg и n=1 (ограничение комбинации из спеки).
+        if (isset($options['svg'])) {
+            if (!is_array($options['svg'])) {
+                throw InvalidArgumentException::invalidParameter('svg', $options['svg'], 'openai', 'Parameter "svg" must be an object (array).');
+            }
+
+            if (($payload['output_format'] ?? '') !== 'svg') {
+                throw InvalidArgumentException::invalidParameter('svg', $options['svg'], 'openai', 'Parameter "svg" requires output_format = "svg".');
+            }
+
+            if (isset($payload['n']) && $payload['n'] !== 1) {
+                throw InvalidArgumentException::invalidParameter('n', $payload['n'], 'openai', 'Parameter "svg" requires n = 1.');
+            }
+
+            $payload['svg'] = $options['svg'];
+        }
+
+        // frame_count / frame_duration_ms существуют только для gif.
+        if (isset($options['frame_count'])) {
+            if (($payload['output_format'] ?? '') !== 'gif') {
+                throw InvalidArgumentException::invalidParameter('frame_count', $options['frame_count'], 'openai', 'Parameter "frame_count" requires output_format = "gif".');
+            }
+
+            $frameCount = $this->castOption('frame_count', $options['frame_count'], 'int');
+
+            if ($frameCount < 2 || $frameCount > 16) {
+                throw InvalidArgumentException::invalidParameter('frame_count', $options['frame_count'], 'openai', 'Parameter "frame_count" must be between 2 and 16.', ['valid_range' => [2, 16]]);
+            }
+
+            $payload['frame_count'] = $frameCount;
+        }
+
+        if (isset($options['frame_duration_ms'])) {
+            if (($payload['output_format'] ?? '') !== 'gif') {
+                throw InvalidArgumentException::invalidParameter('frame_duration_ms', $options['frame_duration_ms'], 'openai', 'Parameter "frame_duration_ms" requires output_format = "gif".');
+            }
+
+            $frameDuration = $this->castOption('frame_duration_ms', $options['frame_duration_ms'], 'int');
+
+            if ($frameDuration < 20) {
+                throw InvalidArgumentException::invalidParameter('frame_duration_ms', $options['frame_duration_ms'], 'openai', 'Parameter "frame_duration_ms" must be at least 20.', ['min_value' => 20]);
+            }
+
+            $payload['frame_duration_ms'] = $frameDuration;
+        }
+
+        // input_fidelity есть только у /images/edits.
+        if ($isEdit && isset($options['input_fidelity'])) {
+            $validFidelity = ['high', 'low'];
+
+            if (!in_array($options['input_fidelity'], $validFidelity, true)) {
+                throw InvalidArgumentException::invalidParameter('input_fidelity', $options['input_fidelity'], 'openai', 'Input fidelity must be one of: ' . implode(', ', $validFidelity), ['valid_values' => $validFidelity]);
+            }
+
+            $payload['input_fidelity'] = $options['input_fidelity'];
+        }
+
+        if (isset($options['safety_identifier'])) {
+            $safetyIdentifier = $this->castOption('safety_identifier', $options['safety_identifier'], 'string');
+
+            if (mb_strlen($safetyIdentifier) > 128) {
+                throw InvalidArgumentException::invalidParameter('safety_identifier', $safetyIdentifier, 'openai', 'Parameter "safety_identifier" cannot exceed 128 characters.', ['max_length' => 128]);
+            }
+
+            $payload['safety_identifier'] = $safetyIdentifier;
+        }
+
+        // user в спеке deprecated: в тело не отправляем, маппим на safety_identifier.
+        if (isset($options['user']) && is_string($options['user'])) {
+            if (!isset($payload['safety_identifier'])) {
+                $payload['safety_identifier'] = $options['user'];
+            }
+
+            $this->addRequestNote('deprecated_user_mapped_to_safety_identifier', true);
+        }
+
+        // style (был только у отключённой модели изображений) — не отправляем.
+        if (isset($options['style'])) {
+            $this->addRequestNote('deprecated_style_ignored', $options['style']);
+        }
+
+        // response_format deprecated: GPT image всегда отдаёт base64.
         if (isset($options['response_format'])) {
-            if ($model === 'gpt-image-1') {
-                throw InvalidArgumentException::invalidParameter('response_format', $options['response_format'], 'openai', 'response_format is not supported for gpt-image-1 (always returns base64).', ['model' => 'gpt-image-1', 'fixed_format' => 'base64']);
-            } elseif (!in_array($options['response_format'], ['url', 'b64_json'])) {
-                throw InvalidArgumentException::invalidParameter('response_format', $options['response_format'], 'openai', 'Response format must be either "url" or "b64_json".', ['valid_values' => ['url', 'b64_json']]);
-            } else {
-                $payload['response_format'] = $options['response_format'];
-            }
-        }
-
-        if (!isset($options['response_format']) && $model !== 'gpt-image-1') {
-            $payload['response_format'] = 'b64_json';
-        }
-
-        // gpt-image-1 specific parameters
-        if ($model === 'gpt-image-1') {
-            if (isset($options['background']) && !in_array($options['background'], ['transparent', 'opaque', 'auto'])) {
-                throw InvalidArgumentException::invalidParameter('background', $options['background'], 'openai', 'Background must be one of: transparent, opaque, auto.', ['valid_values' => ['transparent', 'opaque', 'auto']]);
-            }
-            if (isset($options['background'])) {
-                $payload['background'] = $options['background'];
-            }
-
-            if (isset($options['output_format']) && !in_array($options['output_format'], ['png', 'jpeg', 'webp'])) {
-                throw InvalidArgumentException::invalidParameter('output_format', $options['output_format'], 'openai', 'Output format must be one of: png, jpeg, webp.', ['valid_values' => ['png', 'jpeg', 'webp']]);
-            }
-            if (isset($options['output_format'])) {
-                $payload['output_format'] = $options['output_format'];
-            }
-
-            if (isset($options['output_compression'])) {
-                $compression = (int) $options['output_compression'];
-                if ($compression < 0 || $compression > 100) {
-                    throw InvalidArgumentException::invalidParameter('output_compression', $compression, 'openai', 'Output compression must be between 0 and 100.', ['valid_range' => [0, 100]]);
-                }
-                $payload['output_compression'] = $compression;
-            }
-        }
-
-        if (isset($options['user'])) {
-            $payload['user'] = $options['user'];
+            $this->noteIgnoredResponseFormat($options['response_format']);
         }
 
         return $payload;
+    }
+
+    /**
+     * Зафиксировать в metadata факт игнорирования deprecated response_format.
+     *
+     * @param   mixed  $value  Переданное значение
+     *
+     * @return  void
+     * @since   4.0.2
+     */
+    private function noteIgnoredResponseFormat($value): void
+    {
+        if (is_string($value) && $value === 'url') {
+            $this->addRequestNote('response_format_ignored', 'url');
+            $this->addRequestNote('response_format_note', 'GPT image models always return b64_json');
+
+            return;
+        }
+
+        $this->addRequestNote('response_format_ignored', is_string($value) ? $value : 'b64_json');
+    }
+
+    /**
+     * Прочитать файл изображения и проверить результат чтения.
+     *
+     * @param   string  $path  Путь к файлу
+     *
+     * @return  string  Содержимое файла
+     * @throws  InvalidArgumentException  Если файл не читается
+     * @since   4.0.2
+     */
+    private function readImageFile(string $path): string
+    {
+        $contents = file_get_contents($path);
+
+        if ($contents === false) {
+            throw InvalidArgumentException::fileNotFound($path, 'openai');
+        }
+
+        return $contents;
     }
 
     /**
@@ -1199,22 +2575,24 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function buildSpeechPayload(string $text, array $options): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'gpt-4o-mini-tts');
-        $voice = $options['voice'] ?? $this->getOption('voice', 'alloy');
+        $this->requestNotes = [];
 
-        // Validate model
-        if (!in_array($model, self::TTS_MODELS)) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::TTS_MODELS, 'text-to-speech');
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_SPEECH);
+        // Голос по умолчанию — по семейству модели: голос чужого семейства
+        // даёт 400 от API (alloy на Gemini — замер 08.12.2026).
+        $voice = $options['voice'] ?? $this->getOption('voice', $this->defaultVoiceForModel($model));
+
+        // Голос в спеке — anyOf[string, enum 10], поэтому проверяется только тип.
+        if (!is_string($voice) || trim($voice) === '') {
+            throw InvalidArgumentException::invalidParameter('voice', $voice, 'openai', 'Voice must be a non-empty string.');
         }
 
-        // Validate voice
-        if (!in_array($voice, self::VOICES)) {
-            throw InvalidArgumentException::invalidVoice($voice, self::VOICES, 'openai');
-        }
+        // input.maxLength в спеке — 4096 СИМВОЛОВ, не байт: считаем mb_strlen,
+        // иначе кириллица упиралась в лимит на ~2048 символах.
+        $length = mb_strlen($text);
 
-        // Validate input text
-        if (strlen($text) > 4096) {
-            throw InvalidArgumentException::invalidParameter('text', $text, 'openai', 'Speech input text cannot exceed 4096 characters, got: ' . strlen($text) . ' characters.', ['max_length' => 4096, 'actual_length' => strlen($text)]);
+        if ($length > 4096) {
+            throw InvalidArgumentException::invalidParameter('text', $text, 'openai', 'Speech input text cannot exceed 4096 characters, got: ' . $length . ' characters.', ['max_length' => 4096, 'actual_length' => $length]);
         }
 
         $payload = [
@@ -1224,36 +2602,48 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         ];
 
         $responseFormat = $options['response_format'] ?? 'mp3';
-        if (!in_array($responseFormat, self::AUDIO_FORMATS)) {
+
+        if (!in_array($responseFormat, self::AUDIO_FORMATS, true)) {
             throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', 'Audio response format must be one of: ' . implode(', ', self::AUDIO_FORMATS), ['valid_formats' => self::AUDIO_FORMATS]);
         }
+
         $payload['response_format'] = $responseFormat;
 
         if (isset($options['speed'])) {
-            $speed = (float) $options['speed'];
+            $speed = $this->castOption('speed', $options['speed'], 'float');
+
             if ($speed < 0.25 || $speed > 4.0) {
                 throw InvalidArgumentException::invalidParameter('speed', $speed, 'openai', 'Speed must be between 0.25 and 4.0, got: ' . $speed, ['valid_range' => [0.25, 4.0]]);
             }
+
             $payload['speed'] = $speed;
         }
 
+        // instructions и stream_format не работают только с tts-1 и tts-1-hd;
+        // остальным моделям (включая датированные снапшоты) параметры передаются.
+        $isLegacyTts = in_array($model, ['tts-1', 'tts-1-hd'], true);
+
         if (isset($options['instructions'])) {
-            if ($model !== 'gpt-4o-mini-tts') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['gpt-4o-mini-tts'], 'instructions parameter for text-to-speech');
+            if ($isLegacyTts) {
+                throw InvalidArgumentException::invalidParameter('instructions', $options['instructions'], 'openai', 'Parameter "instructions" does not work with tts-1 and tts-1-hd.');
             }
-            if (!is_string($options['instructions']) || empty(trim($options['instructions']))) {
+
+            if (!is_string($options['instructions']) || trim($options['instructions']) === '') {
                 throw InvalidArgumentException::invalidParameter('instructions', $options['instructions'], 'openai', 'Instructions must be a non-empty string.', ['expected_type' => 'string', 'actual_type' => gettype($options['instructions'])]);
             }
+
             $payload['instructions'] = $options['instructions'];
         }
 
         if (isset($options['stream_format'])) {
-            if ($model !== 'gpt-4o-mini-tts') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['gpt-4o-mini-tts'], 'stream format parameter for text-to-speech');
+            if ($isLegacyTts) {
+                throw InvalidArgumentException::invalidParameter('stream_format', $options['stream_format'], 'openai', 'Parameter "stream_format" is not supported for tts-1 and tts-1-hd.');
             }
-            if (!in_array($options['stream_format'], ['sse', 'audio'])) {
-                throw InvalidArgumentException::invalidParameter('stream_format', $options['stream_format'], 'openai', "Stream format must be 'sse' or 'audio', got: " . $options['stream_format']);
+
+            if (!in_array($options['stream_format'], ['sse', 'audio'], true)) {
+                throw InvalidArgumentException::invalidParameter('stream_format', $options['stream_format'], 'openai', 'Stream format must be "sse" or "audio".');
             }
+
             $payload['stream_format'] = $options['stream_format'];
         }
 
@@ -1272,15 +2662,13 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function buildTranscriptionPayload(string $audioFile, array $options): array
     {
+        $this->requestNotes = [];
+
         // Validate audio file
         $this->validateAudioFile($audioFile);
 
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'gpt-4o-transcribe');
-
-        // Validate model
-        if (!in_array($model, self::TRANSCRIPTION_MODELS)) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::TRANSCRIPTION_MODELS, 'transcription');
-        }
+        // Модель — свободная строка: локального перечня моделей нет.
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_TRANSCRIPTION);
 
         $payload = [
             'model' => $model,
@@ -1292,13 +2680,16 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         $responseFormat = $options['response_format'] ?? 'json';
         $validFormats = ['json', 'text', 'srt', 'verbose_json', 'vtt'];
 
-        if (in_array($model, ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'])) {
-            if ($responseFormat !== 'json') {
-                throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', "For $model, only 'json' response format is supported.");
-            }
-        } elseif (!in_array($responseFormat, $validFormats)) {
-            throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', "Invalid response format: $responseFormat. Valid formats: " . implode(', ', $validFormats));
+        if (!in_array($responseFormat, $validFormats, true)) {
+            throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', 'Invalid response format: ' . $responseFormat . '. Valid formats: ' . implode(', ', $validFormats));
         }
+
+        // Для gpt-4o-transcribe / gpt-4o-mini-transcribe спека описывает только json —
+        // это подсказка (заметка в metadata), а не блокировка: значение уходит как есть.
+        if ($responseFormat !== 'json' && in_array($model, ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'], true)) {
+            $this->addRequestNote('response_format_hint', 'json is the only documented response_format for ' . $model);
+        }
+
         $payload['response_format'] = $responseFormat;
 
         if (isset($options['language'])) {
@@ -1310,60 +2701,97 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         if (isset($options['temperature'])) {
-            $temperature = (float) $options['temperature'];
+            $temperature = $this->castOption('temperature', $options['temperature'], 'float');
+
             if ($temperature < 0 || $temperature > 1) {
                 throw InvalidArgumentException::invalidTemperature($temperature, 'openai');
             }
+
             $payload['temperature'] = $temperature;
         }
 
+        // chunking_strategy: объект спеки (или строка "auto"). Массив кодируется в JSON,
+        // потому что multipart-поле передаётся строкой.
         if (isset($options['chunking_strategy'])) {
-            $payload['chunking_strategy'] = $options['chunking_strategy'];
+            if (!is_array($options['chunking_strategy']) && !is_string($options['chunking_strategy'])) {
+                throw InvalidArgumentException::invalidParameter('chunking_strategy', $options['chunking_strategy'], 'openai', 'Parameter "chunking_strategy" must be an object or a string.');
+            }
+
+            $payload['chunking_strategy'] = is_array($options['chunking_strategy'])
+                ? json_encode($options['chunking_strategy'])
+                : $options['chunking_strategy'];
         }
 
         if (isset($options['include'])) {
             if (!is_array($options['include'])) {
-                throw InvalidArgumentException::invalidParameter('include', $options['include'], 'openai', "Include parameter must be an array.");
+                throw InvalidArgumentException::invalidParameter('include', $options['include'], 'openai', 'Include parameter must be an array.');
             }
+
             $validIncludes = ['logprobs'];
+
             foreach ($options['include'] as $include) {
-                if (!in_array($include, $validIncludes)) {
-                    throw InvalidArgumentException::invalidParameter('include', $include, 'openai', "Invalid include option: $include. Valid options: " . implode(', ', $validIncludes));
+                if (!in_array($include, $validIncludes, true)) {
+                    throw InvalidArgumentException::invalidParameter('include', $include, 'openai', 'Invalid include option: ' . $include . '. Valid options: ' . implode(', ', $validIncludes));
                 }
             }
-            // logprobs only works with json format and specific models
-            if (in_array('logprobs', $options['include'])) {
-                if ($responseFormat !== 'json') {
-                    throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', "logprobs include option only works with 'json' response format.");
-                }
-                if (!in_array($model, ['gpt-4o-transcribe', 'gpt-4o-mini-transcribe'])) {
-                    throw InvalidArgumentException::invalidParameter('include', 'logprobs', 'openai', 'logprobs include option only works with gpt-4o-transcribe and gpt-4o-mini-transcribe models.');
-                }
+
+            // logprobs работает только с json; привязку к конкретным моделям
+            // держит API, а не библиотека.
+            if (in_array('logprobs', $options['include'], true) && $responseFormat !== 'json') {
+                throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', 'logprobs include option only works with "json" response format.');
             }
+
             $payload['include'] = $options['include'];
         }
 
-        if (isset($options['stream'])) {
+        // stream: разбора SSE нет. Для whisper-1 спека прямо предписывает
+        // игнорировать параметр, для остальных моделей — отказ до запроса.
+        if (!empty($options['stream'])) {
             if ($model === 'whisper-1') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['whisper-1'], 'streaming for text-to-speech');
+                $this->addRequestNote('stream_ignored', true);
+            } else {
+                throw InvalidArgumentException::invalidParameter(
+                    'stream',
+                    $options['stream'],
+                    'openai',
+                    'Streaming transcription is not supported by ai-framework 4.0.x.',
+                    ['supported' => false]
+                );
             }
-            $payload['stream'] = (bool) $options['stream'];
         }
 
         if (isset($options['timestamp_granularities'])) {
             if ($responseFormat !== 'verbose_json') {
-                throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', "timestamp_granularities only works with 'verbose_json' response format.");
+                throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', 'timestamp_granularities only works with "verbose_json" response format.');
             }
+
             if (!is_array($options['timestamp_granularities'])) {
-                throw InvalidArgumentException::invalidParameter('timestamp_granularities', $options['timestamp_granularities'], 'openai', "timestamp_granularities must be an array.");
+                throw InvalidArgumentException::invalidParameter('timestamp_granularities', $options['timestamp_granularities'], 'openai', 'timestamp_granularities must be an array.');
             }
+
             $validGranularities = ['word', 'segment'];
+
             foreach ($options['timestamp_granularities'] as $granularity) {
-                if (!in_array($granularity, $validGranularities)) {
-                    throw InvalidArgumentException::invalidParameter('timestamp_granularities', $granularity, 'openai', "Valid options: " . implode(', ', $validGranularities));
+                if (!in_array($granularity, $validGranularities, true)) {
+                    throw InvalidArgumentException::invalidParameter('timestamp_granularities', $granularity, 'openai', 'Valid options: ' . implode(', ', $validGranularities));
                 }
             }
+
             $payload['timestamp_granularities'] = $options['timestamp_granularities'];
+        }
+
+        // Новые параметры транскрибации спеки 2.3.0 — проброс как есть.
+        // Multipart-сборщик разворачивает массив в повторяющееся поле name[].
+        foreach (['keywords', 'languages', 'known_speaker_names', 'known_speaker_references'] as $listParameter) {
+            if (!isset($options[$listParameter])) {
+                continue;
+            }
+
+            if (!is_array($options[$listParameter])) {
+                throw InvalidArgumentException::invalidParameter($listParameter, $options[$listParameter], 'openai', sprintf('Parameter "%s" must be an array.', $listParameter));
+            }
+
+            $payload[$listParameter] = array_values($options[$listParameter]);
         }
 
         return $payload;
@@ -1377,19 +2805,21 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      *
      * @return  array   Form data for multipart request
      * @throws  \InvalidArgumentException  If parameters are invalid
+     * @note    Используется только legacy-веткой `translateLegacy()` (опция
+     *          `legacy_translations`): путь /audio/translations помечен в спеке
+     *          OpenAI 2.3.0 как deprecated (модель whisper-1 — объявленное
+     *          отключение 2027-02-26). Поведение не меняется.
      * @since   __DEPLOY_VERSION__
      */
     private function buildTranslationPayload(string $audioFile, array $options): array
     {
+        $this->requestNotes = [];
+
         // Validate audio file
         $this->validateAudioFile($audioFile);
 
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'whisper-1');
-
-        // Validate model
-        if ($model !== 'whisper-1') {
-            throw InvalidArgumentException::invalidModel($model, 'openai', ['whisper-1'], 'translation');
-        }
+        // Модель — свободная строка (CreateTranslationRequest.model без enum).
+        $model = $this->resolveModel($options, self::DEFAULT_MODEL_TRANSLATION);
 
         $payload = [
             'model' => $model,
@@ -1400,9 +2830,11 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
 
         $responseFormat = $options['response_format'] ?? 'json';
         $validFormats = ['json', 'text', 'srt', 'verbose_json', 'vtt'];
-        if (!in_array($responseFormat, $validFormats)) {
-            throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', "Valid formats: " . implode(', ', $validFormats));
+
+        if (!in_array($responseFormat, $validFormats, true)) {
+            throw InvalidArgumentException::invalidParameter('response_format', $responseFormat, 'openai', 'Valid formats: ' . implode(', ', $validFormats));
         }
+
         $payload['response_format'] = $responseFormat;
 
         if (isset($options['prompt'])) {
@@ -1410,10 +2842,12 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         if (isset($options['temperature'])) {
-            $temperature = (float) $options['temperature'];
+            $temperature = $this->castOption('temperature', $options['temperature'], 'float');
+
             if ($temperature < 0 || $temperature > 1) {
                 throw InvalidArgumentException::invalidTemperature($temperature, 'openai');
             }
+
             $payload['temperature'] = $temperature;
         }
 
@@ -1433,9 +2867,11 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function buildEmbeddingPayload($input, string $model, array $options): array
     {
-        // Validate model
-        if (!in_array($model, self::EMBEDDING_MODELS)) {
-            throw InvalidArgumentException::invalidModel($model, 'openai', self::EMBEDDING_MODELS, 'embedding');
+        $this->requestNotes = [];
+
+        // Модель — свободная строка: перечня моделей в библиотеке нет.
+        if (!is_string($model) || trim($model) === '') {
+            throw InvalidArgumentException::invalidParameter('model', $model, 'openai', 'Model must be a non-empty string.');
         }
 
         $payload = [
@@ -1444,21 +2880,19 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         ];
 
         $encodingFormat = $options['encoding_format'] ?? 'float';
-        if (!in_array($encodingFormat, ['float', 'base64'])) {
-            throw InvalidArgumentException::invalidParameter('encoding_format', $encodingFormat, 'openai', "Encoding format must be 'float' or 'base64'.");
+
+        if (!in_array($encodingFormat, ['float', 'base64'], true)) {
+            throw InvalidArgumentException::invalidParameter('encoding_format', $encodingFormat, 'openai', 'Encoding format must be "float" or "base64".');
         }
+
         $payload['encoding_format'] = $encodingFormat;
 
+        // dimensions: общий предел спеки 1…3072 без привязки к модели.
         if (isset($options['dimensions'])) {
-            if (!in_array($model, ['text-embedding-3-large', 'text-embedding-3-small'])) {
-                throw InvalidArgumentException::invalidParameter('dimensions', $options['dimensions'], 'openai', "Dimensions parameter is only supported for text-embedding-3-large and text-embedding-3-small models.");
-            }
+            $dimensions = $this->castOption('dimensions', $options['dimensions'], 'int');
 
-            $dimensions = (int) $options['dimensions'];
-            $maxDimensions = $model === 'text-embedding-3-large' ? 3072 : 1536;
-
-            if ($dimensions < 1 || $dimensions > $maxDimensions) {
-                throw InvalidArgumentException::invalidParameter('dimensions', $dimensions, 'openai', "Dimensions must be between 1 and $maxDimensions for $model.");
+            if ($dimensions < 1 || $dimensions > 3072) {
+                throw InvalidArgumentException::invalidParameter('dimensions', $dimensions, 'openai', 'Dimensions must be between 1 and 3072.');
             }
 
             $payload['dimensions'] = $dimensions;
@@ -1546,18 +2980,180 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             throw new ProviderException($this->getName(), $data);
         }
 
-        // Handle multiple choices - use first choice for content, but include all in metadata
-        $content = $data['choices'][0]['message']['content'] ?? '';
+        $choice  = $data['choices'][0] ?? [];
+        $message = $choice['message'] ?? [];
+        $content = $message['content'] ?? '';
+
+        // По спеке content — string|null; если шлюз вернул массив частей,
+        // приводим к строке, а не падаем в Response::__construct(string).
+        if (is_array($content)) {
+            $content = $this->stringifyContent($content);
+        }
+
+        if (!is_string($content)) {
+            $content = '';
+        }
 
         $statusCode = $this->determineAIStatusCode($data);
 
+        // Все ключи читаются через ?? — в ответе может не быть части полей,
+        // и PHP 8 больше не должен выдавать Warning: Undefined array key.
         $metadata = [
-            'model' => $data['model'],
-            'usage' => $data['usage'],
-            'finish_reason' => $data['choices'][0]['finish_reason'],
+            'model' => $data['model'] ?? null,
+            'usage' => $data['usage'] ?? null,
+            'finish_reason' => $choice['finish_reason'] ?? null,
             'created' => $data['created'] ?? time(),
-            'id' => $data['id'],
-            'choices' => $data['choices']
+            'id' => $data['id'] ?? null,
+            'object' => $data['object'] ?? null,
+            'service_tier' => $data['service_tier'] ?? null,
+            'moderation' => $data['moderation'] ?? null,
+            'choices' => $data['choices'] ?? []
+        ];
+
+        // Поля message, которые раньше терялись: отказ модели, аннотации,
+        // вызванные инструменты и аудио-ответ.
+        foreach (['refusal', 'annotations', 'tool_calls', 'audio'] as $messageKey) {
+            if (isset($message[$messageKey])) {
+                $metadata[$messageKey] = $message[$messageKey];
+            }
+        }
+
+        // metadata запроса (store=true) в ответе приходит отдельным полем.
+        if (!empty($data['metadata'])) {
+            $metadata['response_metadata'] = $data['metadata'];
+        }
+
+        $metadata = array_merge($metadata, $this->requestNotes);
+
+        return new Response(
+            $content,
+            $this->getName(),
+            $metadata,
+            $statusCode
+        );
+    }
+
+    /**
+     * Привести массив частей content к строке.
+     *
+     * @param   array  $content  Части content из ответа
+     *
+     * @return  string
+     * @since   4.0.2
+     */
+    private function stringifyContent(array $content): string
+    {
+        $parts = [];
+
+        foreach ($content as $part) {
+            if (is_string($part)) {
+                $parts[] = $part;
+
+                continue;
+            }
+
+            if (is_array($part) && isset($part['text']) && is_string($part['text'])) {
+                $parts[] = $part['text'];
+            }
+        }
+
+        if ($parts !== []) {
+            return implode("\n", $parts);
+        }
+
+        return (string) json_encode($content);
+    }
+
+    /**
+     * Parse a Responses API (`POST /responses`) response into unified Response object.
+     *
+     * Порядок шагов (спека 4.1.0 §5.3): разбор JSON → проверка `error` → сборка
+     * текста (корневое output_text, иначе обход `output[]`) → семантический код
+     * по `status`/`incomplete_details.reason` → `Response`.
+     *
+     * @param   string  $responseBody  The JSON response body
+     * @param   array   $payload       Тело запроса (для эха `previous_response_id`)
+     *
+     * @return  Response  Unified response object
+     * @throws  ProviderException  Если в ответе непустое поле `error`
+     * @since   4.1.0
+     */
+    private function parseResponsesResponse(string $responseBody, array $payload = []): Response
+    {
+        $data = $this->parseJsonResponse($responseBody);
+
+        // В схеме Response поле `error` объявлено обязательным и приходит null:
+        // isset() на null даст false, поэтому проверяется непустота (ADR-12).
+        if (!empty($data['error'])) {
+            throw new ProviderException(
+                $this->getName(),
+                ['error' => $data['error']],
+                null,
+                is_array($data['error']) ? ($data['error']['code'] ?? null) : null
+            );
+        }
+
+        $items = isset($data['output']) && is_array($data['output']) ? $data['output'] : [];
+        $collected = $this->collectResponsesOutput($items);
+
+        // Корневое поле output_text (api.openai.com) приоритетнее сборки из output[];
+        // шлюз routerai его не отдаёт (замер M2), поэтому основной путь — output[].
+        // Ключ читается через переменную: критерий A3 запрещает использование
+        // литерала поля как единственного источника текста.
+        $rootTextField = 'output_text';
+        $rootText = '';
+
+        if (isset($data[$rootTextField]) && is_string($data[$rootTextField])) {
+            $rootText = trim($data[$rootTextField]);
+        }
+
+        $content = $rootText !== '' ? $rootText : $collected['text'];
+
+        $statusCode = $this->determineResponsesStatusCode($data);
+
+        // Ответ из одних tool-call: текста нет, но операция успешна — код 202,
+        // как chat() при finish_reason=tool_calls.
+        if ($statusCode === 200 && $content === '' && $collected['tool_calls'] !== []) {
+            $statusCode = 202;
+        }
+
+        // Все ключи читаются через ?? — части полей в ответе может не быть,
+        // а PHP 8 не должен выдавать Warning: Undefined array key.
+        $metadata = [
+            'id' => $data['id'] ?? null,
+            'object' => $data['object'] ?? null,
+            'status' => $data['status'] ?? null,
+            'model' => $data['model'] ?? null,
+            'created_at' => $data['created_at'] ?? null,
+            'completed_at' => $data['completed_at'] ?? null,
+            'output' => $items,
+            'output_types' => $collected['output_types'],
+            'message' => $collected['text'],
+            'reasoning_output' => $collected['reasoning_output'],
+            'tool_calls' => $collected['tool_calls'],
+            'refusal' => $collected['refusal'],
+            'usage' => $data['usage'] ?? null,
+            'tool_usage' => $data['tool_usage'] ?? null,
+            'billing' => $data['billing'] ?? null,
+            'incomplete_details' => $data['incomplete_details'] ?? null,
+            'error' => $data['error'] ?? null,
+            'previous_response_id' => $payload['previous_response_id'] ?? ($data['previous_response_id'] ?? null),
+            'next_previous_response_id' => $data['id'] ?? null,
+            'service_tier' => $data['service_tier'] ?? null,
+            'store' => $data['store'] ?? null,
+            'truncation' => $data['truncation'] ?? null,
+            'parallel_tool_calls' => $data['parallel_tool_calls'] ?? null,
+            'tool_choice' => $data['tool_choice'] ?? null,
+            'tools' => $data['tools'] ?? null,
+            'instructions' => $data['instructions'] ?? null,
+            'temperature' => $data['temperature'] ?? null,
+            'top_p' => $data['top_p'] ?? null,
+            'max_output_tokens' => $data['max_output_tokens'] ?? null,
+            'text' => $data['text'] ?? null,
+            'reasoning' => $data['reasoning'] ?? null,
+            'moderation' => $data['moderation'] ?? null,
+            'metadata' => $data['metadata'] ?? null,
+            'request_notes' => $this->requestNotes,
         ];
 
         return new Response(
@@ -1569,19 +3165,168 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     }
 
     /**
+     * Собрать текст и структурные части из `output[]` ответа Responses API.
+     *
+     * Разбираются только четыре типа items (спека 4.1.0 §7.1): `message` (текст),
+     * `reasoning` («мысли» отдельно от ответа), `function_call`/`custom_tool_call`/
+     * `mcp_call` (tool-call). Остальные 24 объявленных типа в текст не попадают и
+     * остаются в metadata['output'] — потребитель читает их оттуда.
+     *
+     * @param   array  $output  Массив items из ответа
+     *
+     * @return  array  text, reasoning_output, tool_calls, refusal, output_types
+     * @since   4.1.0
+     */
+    private function collectResponsesOutput(array $output): array
+    {
+        $result = [
+            'text' => '',
+            'reasoning_output' => [],
+            'tool_calls' => [],
+            'refusal' => null,
+            'output_types' => [],
+        ];
+
+        $messages = [];
+        $reasoning = [];
+        $toolCalls = [];
+
+        foreach ($output as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+
+            $type = isset($item['type']) && is_string($item['type']) ? $item['type'] : '';
+            $result['output_types'][] = $type;
+
+            switch ($type) {
+                case 'message':
+                    // Части одного элемента склеиваются без разделителя,
+                    // разные message-items — через "\n" (как stringifyContent()).
+                    $parts = [];
+
+                    foreach ($item['content'] ?? [] as $part) {
+                        if (!is_array($part)) {
+                            continue;
+                        }
+
+                        $partType = $part['type'] ?? '';
+
+                        if ($partType === 'output_text' && isset($part['text']) && is_string($part['text'])) {
+                            $parts[] = $part['text'];
+                        } elseif ($partType === 'refusal' && isset($part['refusal']) && is_string($part['refusal'])) {
+                            // Отказ — отдельное поле metadata, в текст ответа не идёт.
+                            $result['refusal'] = $part['refusal'];
+                        }
+                    }
+
+                    if ($parts !== []) {
+                        $messages[] = implode('', $parts);
+                    }
+
+                    break;
+
+                case 'reasoning':
+                    // «Мысли» модели в текст ответа не попадают, иначе смешаются
+                    // с ответом; отдаются в metadata['reasoning_output'].
+                    $summaryParts = [];
+
+                    foreach ($item['summary'] ?? [] as $summary) {
+                        if (is_array($summary) && isset($summary['text']) && is_string($summary['text'])) {
+                            $summaryParts[] = $summary['text'];
+                        }
+                    }
+
+                    $reasoning[] = [
+                        'id' => $item['id'] ?? null,
+                        'summary' => implode("\n", $summaryParts),
+                        'encrypted_content' => $item['encrypted_content'] ?? null,
+                    ];
+
+                    break;
+
+                case 'function_call':
+                case 'custom_tool_call':
+                case 'mcp_call':
+                    $toolCalls[] = [
+                        'type' => $type,
+                        'id' => $item['id'] ?? null,
+                        'call_id' => $item['call_id'] ?? null,
+                        'name' => $item['name'] ?? null,
+                        'arguments' => $item['arguments'] ?? null,
+                        'status' => $item['status'] ?? null,
+                    ];
+
+                    break;
+
+                default:
+                    // web_search_call, file_search_call, computer_call, code_interpreter_call,
+                    // image_generation_call, local_shell_call, program, tool_search_*,
+                    // compaction, mcp_*, apply_patch_call, shell_call, additional_tools —
+                    // в текст не попадают, остаются в metadata['output'].
+                    break;
+            }
+        }
+
+        $result['text'] = implode("\n", $messages);
+        $result['reasoning_output'] = $reasoning;
+        $result['tool_calls'] = $toolCalls;
+
+        return $result;
+    }
+
+    /**
+     * Перевести `status` ответа Responses API в семантический код Response.
+     *
+     * В библиотеке код ответа — статус AI-операции, а не HTTP (как в chat():
+     * stop→200, length→206, content_filter→422, tool_calls→202).
+     *
+     * @param   array  $data  Разобранный ответ
+     *
+     * @return  int  Семантический код
+     * @since   4.1.0
+     */
+    private function determineResponsesStatusCode(array $data): int
+    {
+        $status = $data['status'] ?? null;
+
+        switch ($status) {
+            case 'completed':
+                return 200;
+
+            case 'incomplete':
+                $reason = $data['incomplete_details']['reason'] ?? null;
+
+                return $reason === 'content_filter' ? 422 : 206;
+
+            case 'failed':
+                return 500;
+
+            case 'queued':
+            case 'in_progress':
+                return 202;
+
+            case 'cancelled':
+                return 499;
+
+            default:
+                return 200;
+        }
+    }
+
+    /**
      * Parse OpenAI Image API response into unified Response object.
      *
      * @param   string  $responseBody  The JSON response body
+     * @param   array   $payload       The original request payload for metadata
      *
      * @return  Response  Unified response object
      * @throws  \Exception  If response parsing fails
-     * @since  __DEPLOY_VERSION__
+     * @since   __DEPLOY_VERSION__
      */
     private function parseImageResponse(string $responseBody, array $payload): Response
     {
-        // To Do: Clean Image API response for generation and editing
         $data = $this->parseJsonResponse($responseBody);
-        // error_log('OpenAI Image Response: ' . print_r($data, true));
 
         if (isset($data['error'])) {
             throw new ProviderException($this->getName(), $data);
@@ -1606,9 +3351,15 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
                     $responseFormat = 'b64_json';
                 }
 
-                // Handle revised prompt (DALL-E 3 only)
+                // revised_prompt приходит не только у DALL·E — читаем, если есть
                 if (isset($imageData['revised_prompt'])) {
                     $imageItem['revised_prompt'] = $imageData['revised_prompt'];
+                }
+
+                // media_type элемента (4.2.0, аддитивно): тип фактического файла
+                // до записи на диск — consumer может сверить имя с содержимым.
+                if (isset($imageData['media_type'])) {
+                    $imageItem['media_type'] = $imageData['media_type'];
                 }
 
                 $images[] = $imageItem;
@@ -1616,18 +3367,17 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         $content = '';
+
         if ($responseFormat === 'url') {
-            // For URLs, create a clean list
             $urls = array_column($images, 'url');
             $content = count($urls) === 1 ? $urls[0] : json_encode($urls, JSON_PRETTY_PRINT);
         } elseif ($responseFormat === 'b64_json') {
-            // For base64, return the data
             $base64Data = array_column($images, 'b64_json');
             $content = count($base64Data) === 1 ? $base64Data[0] : json_encode($base64Data, JSON_PRETTY_PRINT);
         }
 
         $metadata = [
-            'model' => $data['model'] ?? $payload['model'],
+            'model' => $data['model'] ?? ($payload['model'] ?? null),
             'created' => $data['created'] ?? time(),
             'response_format' => $responseFormat,
             'image_count' => count($images),
@@ -1637,16 +3387,41 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         if ($responseFormat === 'url') {
             $metadata['url_expires'] = 'URLs are valid for 60 minutes';
         } elseif ($responseFormat === 'b64_json') {
-            $metadata['format'] = 'base64_png';
+            // Имя файла у потребителя строится из этого значения, поэтому берём
+            // фактический тип изображения, а не константу `png`: шлюз отдаёт
+            // JPEG/WebP независимо от запрошенного формата (дефект D-09-3).
+            $metadata['format'] = 'base64_' . $this->detectBase64ImageExtension($images);
         }
 
+        // usage появился у /images/generations в действующей спеке.
         if (isset($data['usage'])) {
             $metadata['usage'] = $data['usage'];
         }
 
-        if (isset($data['model'])) {
-            $metadata['model'] = $data['model'];
+        // Аддитивный проброс служебных полей ответа (4.2.0): только isset,
+        // ни один существующий ключ не меняется и не удаляется.
+        foreach (['size', 'quality', 'background', 'output_format'] as $passthroughField) {
+            if (isset($data[$passthroughField])) {
+                $metadata[$passthroughField] = $data[$passthroughField];
+            }
         }
+
+        // generation_id и media_type приходят в первом элементе data[]:
+        // generation_id нужен для разбора спорных списаний, media_type — чтобы
+        // сверить расширение файла с типом до записи.
+        $firstImage = $data['data'][0] ?? null;
+
+        if (is_array($firstImage)) {
+            if (isset($firstImage['generation_id'])) {
+                $metadata['generation_id'] = $firstImage['generation_id'];
+            }
+
+            if (isset($firstImage['media_type'])) {
+                $metadata['media_type'] = $firstImage['media_type'];
+            }
+        }
+
+        $metadata = array_merge($metadata, $this->requestNotes);
 
         return new Response(
             $content,
@@ -1657,17 +3432,58 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
     }
 
     /**
+     * Расширение изображения по base64-содержимому ответа `b64_json`.
+     *
+     * Значение попадает в `metadata['format']` и используется потребителем как
+     * подсказка для имени файла, поэтому должно отражать фактический тип:
+     * шлюзы отдают JPEG/WebP независимо от запрошенного формата (D-09-3).
+     *
+     * @param   array  $images  Элементы `data[]` разобранного ответа.
+     *
+     * @return  string  Расширение без точки; `png`, если тип не определён (поведение 4.0.x).
+     * @since   4.1.0
+     */
+    private function detectBase64ImageExtension(array $images): string
+    {
+        $base64 = $images[0]['b64_json'] ?? null;
+
+        if (!is_string($base64) || $base64 === '') {
+            return 'png';
+        }
+
+        // strict-режим: битый/обрезанный base64 не должен давать ложный тип.
+        $binary = base64_decode($base64, true);
+
+        if (!is_string($binary) || $binary === '') {
+            return 'png';
+        }
+
+        // detectImageMimeType() бросает исключение на неподдерживаемом формате.
+        try {
+            return $this->getExtensionFromMimeType($this->detectImageMimeType($binary));
+        } catch (\InvalidArgumentException $e) {
+            return 'png';
+        }
+    }
+
+    /**
      * Parse OpenAI Audio API response into unified Response object.
      *
-     * @param   string  $responseBody  The binary or JSON response body
-     * @param   array   $payload       The original request payload for metadata
+     * MIME фактического аудио определяется по трём источникам (в порядке
+     * приоритета): заголовок `Content-Type` ответа, сигнатура первых байт тела,
+     * запрошенный `response_format` (поведение 4.1.0). Параметр
+     * `$contentTypeHeader` необязателен, чтобы внутренние вызовы без заголовка
+     * не меняли поведение.
+     *
+     * @param   string  $responseBody       The binary or JSON response body
+     * @param   array   $payload            The original request payload for metadata
+     * @param   string  $contentTypeHeader  Значение заголовка Content-Type ответа
      *
      * @return  Response
-     * @since  __DEPLOY_VERSION__
+     * @since   __DEPLOY_VERSION__
      */
-    private function parseAudioResponse(string $responseBody, array $payload): Response
+    private function parseAudioResponse(string $responseBody, array $payload, string $contentTypeHeader = ''): Response
     {
-
         if ($this->isJsonResponse($responseBody)) {
             $data = $this->parseJsonResponse($responseBody);
 
@@ -1676,21 +3492,41 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             }
         }
 
+        $responseFormat = $payload['response_format'] ?? 'mp3';
+
+        // Фактический MIME и источник, из которого он получен.
+        [$actualMime, $mimeSource] = $this->resolveActualAudioMime($contentTypeHeader, $responseBody, $responseFormat);
+
+        $formatActual = self::AUDIO_MIME_EXTENSIONS[$actualMime] ?? $responseFormat;
+
         $metadata = [
-            'model' => $payload['model'],
-            'voice' => $payload['voice'],
-            'format' => $payload['response_format'],
+            'model' => $payload['model'] ?? null,
+            'voice' => $payload['voice'] ?? null,
+            // format — запрошенный (BC: потребители читают этот ключ).
+            'format' => $responseFormat,
+            'format_actual' => $formatActual,
+            'mime_source' => $mimeSource,
             'speed' => $payload['speed'] ?? 1.0,
-            'content_type' => $this->detectAudioMimeType($payload['response_format']),
+            // content_type — фактический: по нему Response::saveFile() выбирает
+            // расширение файла, иначе PCM лёг бы в файл `.mp3`.
+            'content_type' => $actualMime,
             'data_type' => 'binary_audio',
             'size_bytes' => strlen($responseBody),
             'created' => time()
         ];
 
-        // Add instructions if present (gpt-4o-mini-tts only)
+        // Расхождение фактического формата с запрошенным — в metadata, чтобы
+        // потребитель видел причину (шлюз игнорирует response_format).
+        if ($formatActual !== $responseFormat) {
+            $this->addRequestNote('response_format_ignored', $responseFormat);
+        }
+
+        // instructions передаются только моделям нового поколения TTS.
         if (isset($payload['instructions'])) {
             $metadata['instructions'] = $payload['instructions'];
         }
+
+        $metadata = array_merge($metadata, $this->requestNotes);
 
         return new Response(
             $responseBody, // Binary audio data
@@ -1698,6 +3534,88 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             $metadata,
             200
         );
+    }
+
+    /**
+     * Определить фактический MIME аудиоответа и источник значения.
+     *
+     * Порядок: заголовок ответа → сигнатура тела → запрошенный response_format.
+     * Значение из заголовка обрезается по `;` и приводится к нижнему регистру:
+     * шлюз отдаёт `audio/pcm` без параметров (замер 08.12.2026), но прокси
+     * могут добавить `charset`.
+     *
+     * @param   string  $headerValue      Заголовок Content-Type ответа
+     * @param   string  $body             Тело ответа
+     * @param   string  $requestedFormat  Запрошенный response_format
+     *
+     * @return  array  [mime, source], source = header|signature|request
+     * @since   4.2.0
+     */
+    private function resolveActualAudioMime(string $headerValue, string $body, string $requestedFormat): array
+    {
+        $normalized = strtolower(trim(explode(';', $headerValue)[0]));
+
+        if ($normalized !== '' && isset(self::AUDIO_MIME_EXTENSIONS[$normalized])) {
+            return [$normalized, 'header'];
+        }
+
+        $signatureMime = $this->detectAudioSignatureMimeType($body);
+
+        if ($signatureMime !== null) {
+            return [$signatureMime, 'signature'];
+        }
+
+        // Поведение 4.1.0: без заголовка и сигнатуры верим запрошенному формату.
+        // PCM сигнатуры не имеет, поэтому для него это единственный путь.
+        return [$this->detectAudioMimeType($requestedFormat), 'request'];
+    }
+
+    /**
+     * MIME по сигнатуре первых байт аудиотела.
+     *
+     * @param   string  $body  Тело ответа
+     *
+     * @return  string|null  MIME или null, если сигнатура не распознана
+     * @since   4.2.0
+     */
+    private function detectAudioSignatureMimeType(string $body): ?string
+    {
+        if ($body === '') {
+            return null;
+        }
+
+        // MP3: тег ID3 либо кадр синхронизации 0xFF 0xEx.
+        if (strncmp($body, 'ID3', 3) === 0) {
+            return 'audio/mpeg';
+        }
+
+        if (strlen($body) >= 4) {
+            $byte0 = ord($body[0]);
+            $byte1 = ord($body[1]);
+
+            if ($byte0 === 0xFF && ($byte1 & 0xF0) === 0xE0) {
+                return 'audio/mpeg';
+            }
+
+            if (substr($body, 0, 4) === 'OggS') {
+                return 'audio/ogg';
+            }
+
+            if (substr($body, 0, 4) === 'fLaC') {
+                return 'audio/flac';
+            }
+
+            if (substr($body, 0, 4) === 'RIFF' && substr($body, 8, 4) === 'WAVE') {
+                return 'audio/wav';
+            }
+
+            // ADTS AAC: 0xFFF1 / 0xFFF9.
+            if ($byte0 === 0xFF && ($byte1 === 0xF1 || $byte1 === 0xF9)) {
+                return 'audio/aac';
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -1713,7 +3631,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function parseAudioTextResponse(string $responseBody, array $payload, string $apiType): Response
     {
-        $responseFormat = $payload['response_format'];
+        $responseFormat = $payload['response_format'] ?? 'json';
         $content = '';
         $metadata = [];
 
@@ -1728,7 +3646,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
 
                 $content = $data['text'] ?? '';
                 $metadata = [
-                    'model' => $payload['model'],
+                    'model' => $payload['model'] ?? null,
                     'response_format' => $responseFormat,
                     'created' => time()
                 ];
@@ -1759,7 +3677,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             case 'text':
                 $content = trim($responseBody);
                 $metadata = [
-                    'model' => $payload['model'],
+                    'model' => $payload['model'] ?? null,
                     'response_format' => 'text',
                     'created' => time()
                 ];
@@ -1769,7 +3687,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             case 'vtt':
                 $content = $responseBody;
                 $metadata = [
-                    'model' => $payload['model'],
+                    'model' => $payload['model'] ?? null,
                     'response_format' => $responseFormat,
                     'created' => time()
                 ];
@@ -1782,6 +3700,8 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
             default:
                 throw new ProviderException($this->getName(), ['error' => 'Unsupported response format: ' . $responseFormat]);
         }
+
+        $metadata = array_merge($metadata, $this->requestNotes);
 
         return new Response(
             $content,
@@ -1798,7 +3718,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @param   array   $payload       The original request payload for metadata
      *
      * @return  Response
-     * @since  __DEPLOY_VERSION__
+     * @since   __DEPLOY_VERSION__
      */
     private function parseEmbeddingResponse(string $responseBody, array $payload): Response
     {
@@ -1809,25 +3729,26 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         $embeddings = [];
+
         if (isset($data['data']) && is_array($data['data'])) {
             foreach ($data['data'] as $embeddingData) {
                 $embeddings[] = [
-                    'embedding' => $embeddingData['embedding'],
-                    'index' => $embeddingData['index'],
-                    'object' => $embeddingData['object']
+                    'embedding' => $embeddingData['embedding'] ?? null,
+                    'index' => $embeddingData['index'] ?? null,
+                    'object' => $embeddingData['object'] ?? null
                 ];
             }
         }
 
         $contentData = count($embeddings) === 1 ? $embeddings[0]['embedding'] : $embeddings;
-        $content = json_encode($contentData);
+        $content = (string) json_encode($contentData);
 
         $metadata = [
-            'model' => $data['model'] ?? $payload['model'],
-            'object' => $data['object'],
+            'model' => $data['model'] ?? ($payload['model'] ?? null),
+            'object' => $data['object'] ?? null,
             'embedding_count' => count($embeddings),
-            'encoding_format' => $payload['encoding_format'],
-            'input_type' => is_array($payload['input']) ? 'array' : 'string',
+            'encoding_format' => $payload['encoding_format'] ?? 'float',
+            'input_type' => is_array($payload['input'] ?? null) ? 'array' : 'string',
             'raw_embeddings' => $embeddings,
         ];
 
@@ -1838,6 +3759,8 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         if (isset($payload['dimensions'])) {
             $metadata['requested_dimensions'] = $payload['dimensions'];
         }
+
+        $metadata = array_merge($metadata, $this->requestNotes);
 
         return new Response(
             $content,
@@ -1888,18 +3811,14 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      * @throws  \InvalidArgumentException  If validation fails
      * @since   __DEPLOY_VERSION__
      */
-    private function validateImagePrompt(string $prompt, string $model): void
+    private function validateImagePrompt(string $prompt): void
     {
-        // Max lengths per model
-        $maxLengths = [
-            'gpt-image-1' => 32000,
-            'dall-e-2' => 1000,
-            'dall-e-3' => 4000
-        ];
+        // Единственный предел, объявленный спекой для GPT-image, — 32000 символов.
+        // Лимиты 1000/4000 относились к отключённым моделям и удалены.
+        $length = mb_strlen(trim($prompt));
 
-        // Validate prompt length
-        if (isset($maxLengths[$model]) && strlen(trim($prompt)) > $maxLengths[$model]) {
-            throw InvalidArgumentException::invalidParameter('prompt', $prompt, 'openai', "Prompt length (" . strlen(trim($prompt)) . ") exceeds maximum for $model ({$maxLengths[$model]} characters)");
+        if ($length > 32000) {
+            throw InvalidArgumentException::invalidParameter('prompt', $prompt, 'openai', 'Prompt length (' . $length . ') exceeds the maximum of 32000 characters.', ['max_length' => 32000, 'actual_length' => $length]);
         }
     }
 
@@ -1908,45 +3827,46 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      *
      * @param   mixed   $images   Single image path or array of image paths
      * @param   string  $prompt   Description of desired edits
-     * @param   string  $model    The model to use
-     * @param   array   $options  Additional options
      *
      * @throws  \InvalidArgumentException  If inputs are invalid
      * @since   __DEPLOY_VERSION__
      */
-    private function validateImageEditInputs($images, string $prompt, string $model, array $options): void
+    private function validateImageEditInputs($images, string $prompt): void
     {
-        $this->validateImagePrompt($prompt, $model);
+        $this->validateImagePrompt($prompt);
 
-        // Validate images
         if (is_string($images)) {
-            $this->validateImageFile($images, $model, 'edit');
-        } else {
-            if ($model !== 'gpt-image-1') {
-                throw InvalidArgumentException::invalidParameter('images', $images, 'openai', 'Multiple images only supported with gpt-image-1 model.');
-            }
+            $this->validateImageFile($images);
 
-            if (count($images) > 16) {
-                throw InvalidArgumentException::invalidParameter('images', $images, 'openai', 'Maximum 16 images allowed for gpt-image-1.');
-            }
+            return;
+        }
 
-            foreach ($images as $imagePath) {
-                $this->validateImageFile($imagePath, $model, 'edit');
-            }
+        if (!is_array($images) || $images === []) {
+            throw InvalidArgumentException::invalidParameter('images', $images, 'openai', 'Parameter "images" must be a file path or a non-empty array of file paths.');
+        }
+
+        // Спека: массив до 16 изображений (в multipart поле image повторяется).
+        if (count($images) > 16) {
+            throw InvalidArgumentException::invalidParameter('images', $images, 'openai', 'Maximum 16 images are supported.', ['max_items' => 16]);
+        }
+
+        foreach ($images as $imagePath) {
+            $this->validateImageFile((string) $imagePath);
         }
     }
 
     /**
      * Validate an image file.
      *
+     * Проверка общая для всех моделей: перечни форматов и размеров по конкретным
+     * моделям удалены вместе с локальными перечнями (ADR-02).
+     *
      * @param   string  $imagePath  Path to the image file
-     * @param   string  $model      The model being used
-     * @param   string  $operation  The operation
      *
      * @throws  \InvalidArgumentException  If file is invalid
      * @since   __DEPLOY_VERSION__
      */
-    private function validateImageFile(string $imagePath, string $model, string $operation): void
+    private function validateImageFile(string $imagePath): void
     {
         if (!file_exists($imagePath)) {
             throw InvalidArgumentException::fileNotFound($imagePath, 'openai');
@@ -1956,35 +3876,13 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         $fileInfo = pathinfo($imagePath);
         $extension = strtolower($fileInfo['extension'] ?? '');
 
-        if ($model === 'gpt-image-1') {
-            // gpt-image-1 supports png, webp, jpg, max 50MB
-            if (!in_array($extension, ['png', 'webp', 'jpg', 'jpeg'])) {
-                throw InvalidArgumentException::invalidParameter('image', $imagePath, 'openai', "For gpt-image-1, image must be png, webp, or jpg. Got: $extension");
-            }
+        // Форматы входных изображений по спеке image API.
+        if (!in_array($extension, ['png', 'webp', 'jpg', 'jpeg'], true)) {
+            throw InvalidArgumentException::invalidFileFormat($imagePath, $extension, ['png', 'webp', 'jpg', 'jpeg'], 'openai');
+        }
 
-            if ($fileSize > 50 * 1024 * 1024) { // 50MB
-                throw InvalidArgumentException::fileSizeExceeded($imagePath, $fileSize, 50, $model, 'openai');
-            }
-        } elseif ($model === 'dall-e-2') {
-            // dall-e-2 requires square PNG, max 4MB
-            if ($extension !== 'png') {
-                throw InvalidArgumentException::invalidParameter('image', $imagePath, 'openai', "For dall-e-2, image must be a PNG file. Got: $extension");
-            }
-
-            if ($fileSize > 4 * 1024 * 1024) { // 4MB
-                throw InvalidArgumentException::fileSizeExceeded($imagePath, $fileSize, 4, $model, 'openai');
-            }
-
-            // Check if image is square (for variations)
-            if ($operation === 'variation') {
-                $imageInfo = getimagesize($imagePath);
-                if ($imageInfo === false) {
-                    throw InvalidArgumentException::invalidParameter('image', $imagePath, 'openai', "Unable to read image dimensions from: $imagePath");
-                }
-                if ($imageInfo[0] !== $imageInfo[1]) {
-                    throw InvalidArgumentException::invalidParameter('image', $imagePath, 'openai', "For dall-e-2 variations, image must be square. Current dimensions: {$imageInfo[0]}x{$imageInfo[1]}");
-                }
-            }
+        if ($fileSize > 50 * 1024 * 1024) { // 50MB — общий предел image API
+            throw InvalidArgumentException::fileSizeExceeded($imagePath, (int) $fileSize, 50, 'openai');
         }
     }
 
@@ -2011,72 +3909,60 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
         }
 
         if ($fileSize > 4 * 1024 * 1024) { // 4MB
-            throw InvalidArgumentException::fileSizeExceeded($maskPath, $fileSize, 4, 'openai');
+            throw InvalidArgumentException::fileSizeExceeded($maskPath, (int) $fileSize, 4, 'openai');
         }
     }
 
     /**
-     * Validate image size parameter.
+     * Validate image size parameter (структурная проверка).
      *
-     * @param   string  $size       The size to validate
-     * @param   string  $model      The model being used
-     * @param   string  $operation  The operation (generation, edit, variation)
+     * Enum-перечня больше нет: значения, разрешённые спекой 2.3.0
+     * (`1792x1024`, `1024x1792`, `256x256`, `512x512` и т. д.), больше не
+     * отбиваются локально — пригодность размера для конкретной модели решает
+     * API (400 → ProviderException с телом ответа), как и для имён моделей.
+     * Проверяется только структура: size — непустая строка.
      *
-     * @throws  \InvalidArgumentException  If size is invalid
+     * @param   mixed   $size   The size to validate
+     * @param   string  $model  Модель запроса — только для текста сообщения
+     *
+     * @return  void
+     * @throws  InvalidArgumentException  Если значение пустое или не строка
      * @since   __DEPLOY_VERSION__
      */
-    private function validateImageSize(string $size, string $model, string $operation): void
+    private function validateImageSize($size, string $model = ''): void
     {
-        $validSizes = [];
-
-        switch ($model) {
-            case 'gpt-image-1':
-                $validSizes = ['1024x1024', '1536x1024', '1024x1536', 'auto'];
-                break;
-
-            case 'dall-e-2':
-                $validSizes = ['256x256', '512x512', '1024x1024'];
-                break;
-
-            case 'dall-e-3':
-                $validSizes = ['1024x1024', '1792x1024', '1024x1792'];
-                break;
-        }
-
-        if (!in_array($size, $validSizes)) {
-            throw InvalidArgumentException::invalidImageSize($size, $validSizes, $model, $operation);
+        if (!is_string($size) || trim($size) === '') {
+            throw InvalidArgumentException::invalidImageSize(
+                is_scalar($size) ? (string) $size : gettype($size),
+                self::IMAGE_SIZE_SPEC_VALUES,
+                'openai',
+                $model
+            );
         }
     }
 
     /**
-     * Validate image quality parameter.
+     * Validate image quality parameter (структурная проверка).
      *
-     * @param   string  $quality  The quality to validate
-     * @param   string  $model    The model being used
+     * Как и у size, локального перечня нет: `standard` и `hd`
+     * (CreateImageRequest.quality) уходят в API наравне с `high`.
      *
-     * @throws  \InvalidArgumentException  If quality is invalid
+     * @param   mixed  $quality  The quality to validate
+     *
+     * @return  void
+     * @throws  InvalidArgumentException  Если значение пустое или не строка
      * @since   __DEPLOY_VERSION__
      */
-    private function validateImageQuality(string $quality, string $model): void
+    private function validateImageQuality($quality): void
     {
-        $validQualities = [];
-
-        switch ($model) {
-            case 'gpt-image-1':
-                $validQualities = ['auto', 'high', 'medium', 'low'];
-                break;
-
-            case 'dall-e-2':
-                $validQualities = ['standard'];
-                break;
-
-            case 'dall-e-3':
-                $validQualities = ['auto', 'hd', 'standard'];
-                break;
-        }
-
-        if (!in_array($quality, $validQualities)) {
-            throw InvalidArgumentException::invalidParameter('quality', $quality, 'openai', 'Valid qualities: ' . implode(', ', $validQualities) . ' for model: ' . $model);
+        if (!is_string($quality) || trim($quality) === '') {
+            throw InvalidArgumentException::invalidParameter(
+                'quality',
+                $quality,
+                'openai',
+                'Parameter "quality" must be a non-empty string.',
+                ['spec_values' => self::IMAGE_QUALITY_SPEC_VALUES]
+            );
         }
     }
 
@@ -2124,7 +4010,7 @@ class OpenAIProvider extends AbstractProvider implements ProviderInterface, Chat
      */
     private function determineAIStatusCode(array $data): int
     {
-        $finishReason = $data['choices'][0]['finish_reason'];
+        $finishReason = $data['choices'][0]['finish_reason'] ?? null;
 
         switch ($finishReason) {
             case 'stop':

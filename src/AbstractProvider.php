@@ -261,6 +261,18 @@ abstract class AbstractProvider implements ProviderInterface
                 $postData .= "Content-Type: image/png\r\n\r\n";
                 $postData .= $value . "\r\n";
             } else {
+                // Массив передаётся повторяющимся полем name[] — так спека описывает
+                // keywords, languages, timestamp_granularities и родственные параметры.
+                if (is_array($value)) {
+                    foreach ($value as $item) {
+                        $postData .= "--{$boundary}\r\n";
+                        $postData .= "Content-Disposition: form-data; name=\"{$key}[]\"\r\n\r\n";
+                        $postData .= (is_scalar($item) ? $item : json_encode($item)) . "\r\n";
+                    }
+
+                    continue;
+                }
+
                 // Handle regular form fields
                 $postData .= "--{$boundary}\r\n";
                 $postData .= "Content-Disposition: form-data; name=\"{$key}\"\r\n\r\n";
@@ -368,7 +380,14 @@ abstract class AbstractProvider implements ProviderInterface
             'pcm' => 'audio/pcm',
         ];
 
-        return $mimeMap[$input];
+        // Фолбэк вместо падения: неизвестный формат раньше давал
+        // «Warning: Undefined array key» и TypeError на строковом возврате.
+        // Пригодность файла решают validateAudioFile() (перечень
+        // TRANSCRIPTION_INPUT_FORMATS) и сам API (400 → ProviderException),
+        // а Content-Type в multipart — лишь подсказка; поэтому отдаём
+        // нейтральный тип, а не исключение. strtolower — чтобы 'MP3' и путь
+        // с расширением в верхнем регистре попадали в перечень.
+        return $mimeMap[strtolower($input)] ?? 'application/octet-stream';
     }
 
     /**
@@ -447,7 +466,11 @@ abstract class AbstractProvider implements ProviderInterface
                     } elseif (str_contains(strtolower($message), 'rate') || str_contains(strtolower($message), 'limit') || str_contains(strtolower($message), 'too many requests')) {
                         throw new RateLimitException($this->getName(), $errorData, $response->getStatusCode());
                     }
-                    break;
+
+                    // 429 без ключевых слов в тексте — всё равно превышение лимита.
+                    // Раньше здесь стоял break, и тело 429 разбиралось как обычный
+                    // ответ (пустой Response или UnserializableResponseException).
+                    throw new RateLimitException($this->getName(), $errorData, $response->getStatusCode());
 
                 default:
                     throw new ProviderException($this->getName(), $errorData, $response->getStatusCode(), $providerErrorCode);

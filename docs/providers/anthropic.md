@@ -33,7 +33,6 @@ echo $response->getContent();
 ```php
 $response = $anthropic->chat("How do I optimize database queries in Joomla?", [
     'model' => 'claude-3-5-sonnet',
-    'max_tokens' => 1000,
     'temperature' => 0.3
 ]);
 
@@ -41,6 +40,9 @@ $metadata = $response->getMetadata();
 echo "Model used: " . $metadata['model'] . "\n";
 echo "Tokens used: " . $metadata['usage']['input_tokens'] + $metadata['usage']['output_tokens'] . "\n";
 ```
+
+If you do not set an answer-length limit, the provider sends 1024 tokens by default
+(`src/Provider/AnthropicProvider.php:196`).
 
 ### Message History
 ```php
@@ -77,8 +79,7 @@ $response = $anthropic->vision(
     "Review this UI mockup and provide detailed feedback on the design principles",
     "data:image/png;base64," . $imageData,
     [
-        'model' => 'claude-3-5-sonnet',
-        'max_tokens' => 1500
+        'model' => 'claude-3-5-sonnet'
     ]
 );
 
@@ -107,8 +108,7 @@ $vision1 = $anthropic->vision("Describe this image", $imageUrl);
 
 // Override for specific calls
 $detailed = $anthropic->chat("Provide a comprehensive analysis", [
-    'model' => 'claude-3-opus',
-    'max_tokens' => 2000
+    'model' => 'claude-3-opus'
 ]);
 
 // Clear the default
@@ -126,7 +126,7 @@ use Joomla\AI\Exception\InvalidArgumentException;
 
 try {
     $response = $anthropic->chat("Hello", [
-        'max_tokens' => 500000 // Exceeds model limit
+        'model' => 'claude-3-5-sonnet'
     ]);
 } catch (InvalidArgumentException $e) {
     echo "Parameter error: " . $e->getMessage();

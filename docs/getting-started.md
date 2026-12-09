@@ -1,257 +1,268 @@
 # Getting Started
 
-This guide will help you install the AI Framework and make your first request in just a few minutes.
+This guide installs the AI-Framework library in Joomla and makes the first request.
+It documents version 4.2.0.
 
 ## Requirements
 
-- PHP 8.3.0 or higher
-- Composer
-- API keys for the providers you want to use
+- Joomla 5.x
+- PHP 8.1 or later (the minimum for Joomla 5); the library was checked with `php -l` on PHP 8.4.28
+- An API key for the provider you want to use
 
 ## Installation
 
-### Via Composer
+The library is a Joomla extension of type `library` and installs from an archive. There is no
+`composer.json` in the distribution, so `composer require` does not apply to this package.
 
-Add the AI package to your project:
+1. Open **System → Install → Extensions** in the administrator panel.
+2. On the **Upload Package File** tab choose the zip archive of the build and click
+   **Upload & Install**.
+3. Joomla unpacks the files into `libraries/ai-framework` (`<libraryname>ai-framework</libraryname>`)
+   and registers the `Joomla\AI` namespace declared in the manifest.
+4. Open **System → Manage → Extensions** and check that `AI-Framework`, type `Library`, shows
+   version `4.2.0`.
 
-```json
-{
-    "require": {
-        "joomla/ai": "~4.0"
-    }
-}
-```
+Updating an earlier build uses the same steps: the element name, library name and namespace did
+not change, so Joomla replaces the existing library instead of adding a second one.
 
-Then run:
-```bash
-composer install
-```
+## API keys
 
-Alternatively, install directly:
-```bash
-composer require joomla/ai "~4.0"
-```
+- **OpenAI**: <https://platform.openai.com/api-keys>
+- **Anthropic**: <https://console.anthropic.com/>
+- **GigaChat** (cloud.ru Foundation Models): a key from the cloud.ru console, read from
+  `CLOUD_RU_API_KEY` or from the provider option `api_key`
+- **Ollama**: runs locally, no key needed
 
-For development with test sources:
-```bash
-composer require --prefer-source joomla/ai "~4.0"
-```
+Store keys in the extension options or in environment variables. Never commit a key to version
+control.
 
-## Configuration
+## Your first request
 
-### API Keys
-
-You will need API keys from the providers you want to use:
-
-- **OpenAI**: Get your key at https://platform.openai.com/api-keys
-- **Anthropic**: Get your key at https://console.anthropic.com/
-- **Ollama**: Runs locally, no API key needed
-
-### Storing API Keys
-
-You should not hardcode your API keys into your program code. Make them configurable via for example a registry object or by storing them in environment variables. **Never commit API keys to version control.**
-
-## Your First Request
-
-### Basic Chat Example
+Inside Joomla the library is autoloaded through its namespace; there is no `require` line:
 
 ```php
-<?php
-require_once 'vendor/autoload.php';
-
 use Joomla\AI\AIFactory;
 
-// Create provider instance
-$openai = AIFactory::getAI('openai', [
-    'api_key' => getenv('OPENAI_API_KEY')
+$ai = AIFactory::getAI('openai', [
+    'api_key' => $params->get('openai_api_key'),
 ]);
 
-// Make your first chat request
-$response = $openai->chat("Hello! Tell me about Joomla in one sentence.");
+$response = $ai->chat('Tell me about Joomla in one sentence.');
 
-// Display the result
-echo "Response: " . $response->getContent() . "\n";
-echo "Model used: " . $response->getMetadata()['model'] . "\n";
-echo "Provider: " . $response->getProvider() . "\n";
+echo $response->getContent();
+echo $response->getMetadata()['model'];
+echo $response->getProvider();          // "OpenAI"
 ```
 
-### Multi-Provider Example
+`$params` is the settings object of your component, module or plugin; in a plugin it is
+`$this->params`. Any option can be overridden per call:
 
 ```php
-<?php
-require_once 'vendor/autoload.php';
+$response = $ai->chat('Write a haiku about Joomla.', [
+    'model'                 => 'gpt-6.2-sol',
+    'max_completion_tokens' => 200,
+    'temperature'           => 0.7,
+]);
+```
 
+### The Responses API
+
+`$ai->respond()` sends `POST /responses` and returns the same `Response` object. It exists only in the
+`openai` provider — check with `method_exists($ai->getProvider(), 'respond')` before calling it when
+the provider comes from configuration.
+
+```php
+$answer = $ai->respond('Что такое Joomla ACL?', [
+    'max_output_tokens' => 300,
+    'store'             => false,        // do not keep the response on the server
+]);
+
+echo $answer->getContent();              // text is assembled from the output[] array
+```
+
+Read the answer from `getContent()` or from `getMetadata()['output']`; do not rely on the root
+`output_text` field, gateways may omit it. `getMetadata()['next_previous_response_id']` holds the id
+for the next step of a dialogue. Streaming is refused before the request. Full parameter list:
+[OpenAI provider reference](providers/openai.md#responses-api-respond).
+
+### Switching providers
+
+```php
 use Joomla\AI\AIFactory;
 
-// Configure multiple providers
 $providers = [
-    'openai' => $openai = AIFactory::getAI('openai', ['api_key' => getenv('OPENAI_API_KEY')]),
-    'anthropic' => nAIFactory::getAI('anthropic', ['api_key' => getenv('ANTHROPIC_API_KEY')]),
-    'ollama' => AIFactory::getAI('ollama', []) // Local server, no API key needed
+    'openai'    => AIFactory::getAI('openai', ['api_key' => $params->get('openai_api_key')]),
+    'anthropic' => AIFactory::getAI('anthropic', ['api_key' => $params->get('anthropic_api_key')]),
+    'ollama'    => AIFactory::getAI('ollama', []),   // local server, no key
 ];
-
-$question = "What is Joomla?";
 
 foreach ($providers as $name => $provider) {
     try {
-        $response = $provider->chat($question);
         echo "\n=== {$name} ===\n";
-        echo $response->getContent() . "\n";
-    } catch (Exception $e) {
-        echo "{$name}: Error - " . $e->getMessage() . "\n";
+        echo $provider->chat('What is Joomla?')->getContent() . "\n";
+    } catch (\Throwable $e) {
+        echo "{$name}: error - " . $e->getMessage() . "\n";
     }
 }
 ```
 
-## Working with Different Capabilities
+## Other capabilities
 
-### Image Generation
+### Image generation
 
 ```php
 use Joomla\AI\AIFactory;
 
-$openai = AIFactory::getAI('openai', ['api_key' => getenv('OPENAI_API_KEY')]);
+$ai = AIFactory::getAI('openai', ['api_key' => $params->get('openai_api_key')]);
 
-// Generate an image
-$image = $openai->generateImage("A beautiful sunset over mountains", [
-    'model' => 'dall-e-3',
-    'size' => '1024x1024',
-    'response_format' => 'b64_json'
+$image = $ai->generateImage('A sunset over the mountains, flat illustration', [
+    'model'         => 'gpt-image-2.5-sunburst',
+    'size'          => '1024x1024',
+    'output_format' => 'png',
 ]);
 
-// Save the image
-$image->saveFile('my_sunset.png');
-echo "Image saved as my_sunset.png\n";
+$image->saveFile('sunset.png');
 ```
 
-### Text-to-Speech
+Image requests do not take `response_format`: GPT Image models always return base64 and the
+library writes the decoded file.
+
+### Text-to-speech
 
 ```php
-$audio = $openai->speech("Welcome to Joomla! This is a text-to-speech demo.", [
-    'model' => 'tts-1',
-    'voice' => 'alloy',
-    'response_format' => 'mp3'
+$audio = $ai->speech('Welcome to Joomla! This is a text-to-speech demo.', [
+    'voice'           => 'Kore',        // Gemini voice; the default model is a Gemini TTS model
+    'response_format' => 'mp3',
 ]);
 
-$audio->saveFile('welcome.mp3');
-echo "Audio saved as welcome.mp3\n";
+$audio->saveFile('welcome.mp3');        // a gateway that answers PCM saves the file as welcome.pcm
 ```
 
-### Vision (Image Analysis)
+The default model is `google/gemini-2.5-flash-tts`, a model of an OpenAI-compatible gateway; against
+`api.openai.com` pass `model` explicitly. The text limit is 4096 characters. `response_format` is
+advisory: the library names the file by the actual content type and reports the difference in
+`format_actual` and the `response_format_ignored` note. The OpenAI `/audio/speech` models carry an
+announced shutdown on 2027-01-06 in the OpenAI specification.
+
+### Vision
 
 ```php
-$vision = $openai->vision(
-    "What do you see in this image?",
-    "https://example.com/your-image.jpg"
+$answer = $ai->vision(
+    'What do you see in this image?',
+    'https://example.com/your-image.jpg'
 );
 
-echo "Vision analysis: " . $vision->getContent() . "\n";
+echo $answer->getContent();
 ```
 
-## Setting Default Models
-
-Avoid repeating model names by setting defaults:
+## Setting default models
 
 ```php
-$openai = AIFactory::getAI('openai', ['api_key' => getenv('OPENAI_API_KEY')]);
+$ai = AIFactory::getAI('openai', ['api_key' => $params->get('openai_api_key')]);
 
-// Set a default model for all chat requests
-$openai->setDefaultModel('gpt-4o-mini');
+// Session-level default
+$ai->setDefaultModel('gpt-6.2-sol');
 
-// These will use gpt-4o-mini
-$response1 = $openai->chat("Hello!");
-$response2 = $openai->chat("How are you?");
+$response1 = $ai->chat('Hello!');
+$response2 = $ai->chat('How are you?');
 
-// Override the default for one request
-$response3 = $openai->chat("Complex task", ['model' => 'gpt-4o']);
-
-// Back to default
-$response4 = $openai->chat("Simple task");
+// Override for a single request
+$response3 = $ai->chat('Complex task', ['model' => 'gpt-6.2-sol']);
 
 // Clear the default
-$openai->unsetDefaultModel();
+$ai->unsetDefaultModel();
 ```
 
-## Error Handling
+Precedence: the per-call `model` option, then `setDefaultModel()`, then the provider `model`
+option, then the per-capability default of the provider.
 
-The framework provides specific exceptions that are inherited from [`AIException`](../src/Exception/AIException.php):
+## Error handling
+
+Every exception inherits from `Joomla\AI\Exception\AIException`:
 
 ```php
 use Joomla\AI\Exception\AuthenticationException;
-use Joomla\AI\Exception\RateLimitException;
-use Joomla\AI\Exception\QuotaExceededException;
 use Joomla\AI\Exception\InvalidArgumentException;
 use Joomla\AI\Exception\ProviderException;
+use Joomla\AI\Exception\QuotaExceededException;
+use Joomla\AI\Exception\RateLimitException;
 
 try {
-    $response = $openai->chat("Hello!");
+    $response = $ai->chat('Hello!');
     echo $response->getContent();
 } catch (AuthenticationException $e) {
-    echo "Authentication failed: Check your API key\n";
+    echo "Authentication failed: check the API key\n";
 } catch (RateLimitException $e) {
-    echo "Rate limited: Please wait before trying again\n";
+    echo "Rate limited: retry later\n";
 } catch (QuotaExceededException $e) {
-    echo "Quota exceeded: Check your billing\n";
+    echo "Quota exceeded: check billing\n";
 } catch (InvalidArgumentException $e) {
-    echo "Invalid input: " . $e->getMessage() . "\n";
+    echo "Invalid parameter: " . $e->getMessage() . "\n";
 } catch (ProviderException $e) {
     echo "Provider error: " . $e->getMessage() . "\n";
-} catch (Exception $e) {
-    echo "Unexpected error: " . $e->getMessage() . "\n";
 }
 ```
 
-## Local Development with Ollama
+A wrong model name is not checked locally: the API returns `400`/`404` and the library raises
+`ProviderException`. A request with `stream: true` raises `InvalidArgumentException` before the
+HTTP call, because streaming is not supported in 4.1.x.
 
-For local AI without API costs:
+## Local development with Ollama
 
-1. **Install Ollama**: Download from https://ollama.ai/
-2. **Pull a model**: `ollama pull llama3`
-3. **Use in your code**:
+1. Install Ollama from <https://ollama.ai/>.
+2. Pull a model: `ollama pull llama3`.
+3. Call it:
 
 ```php
 use Joomla\AI\AIFactory;
 
 $ollama = AIFactory::getAI('ollama');
 
-$response = $ollama->chat("Hello!", ['model' => 'llama3']);
-echo $response->getContent();
+echo $ollama->chat('Hello!', ['model' => 'llama3'])->getContent();
 ```
 
-## Response Object
+## Response object
 
-All methods return a unified [`Response`](../src/Response/Response.php) object:
+All methods return `Joomla\AI\Response\Response`:
 
 ```php
-$response = $provider->chat("Hello!");
+$response = $provider->chat('Hello!');
 
-// Primary content
-echo $response->getContent();
-
-// Provider metadata (model, usage, etc.)
+echo $response->getContent();       // primary content: text, base64 image, audio bytes
 $metadata = $response->getMetadata();
-print_r($metadata);
-
-// Provider name
-echo $response->getProvider(); // "OpenAI", "Anthropic", or "Ollama"
-
-// Save files (for images, audio)
-$response->saveFile('output.png');
+print_r($metadata);                 // model, usage, finish_reason, id, notes about transformed options
+echo $response->getProvider();      // "OpenAI", "Anthropic", "Ollama"
+$response->saveFile('output.png');  // write the decoded content to a file
 ```
 
-## Next Steps
+## Check that it works
 
-Now that you have the basics working:
+After the first call you should see:
 
-- **[Provider Guides](providers/)** - Provider-specific features and limitations
+- `getContent()` returns text (for a chat) rather than an empty string;
+- `getMetadata()['model']` equals the model you sent;
+- `getMetadata()['usage']` contains token counters;
+- no exception of the `Joomla\AI\Exception` family.
+
+If instead you get `AuthenticationException`, the key is missing or rejected; if you get
+`ProviderException` with `400`/`404`, the model name is unknown to the API.
+
+## Next steps
+
+- [OpenAI provider reference](providers/openai.md) — every parameter, default and limit
+- [GigaChat provider](providers/gigachat.md) — chat through cloud.ru Foundation Models
+- [Overview](overview.md) — architecture of the library
 
 ## Troubleshooting
 
-**API Key Issues:**
-- Ensure environment variables are set correctly
-- Restart your terminal/web server after setting environment variables
-- Check that your API keys have sufficient credits/permissions
+**API key issues**
 
-**Model Issues:**
-- Verify the model name is correct and available
-- Some models may require special access or billing setup
+- Check that the key is passed as the `api_key` option or set as `OPENAI_API_KEY`
+  (`CLOUD_RU_API_KEY` for the `gigachat` provider);
+- restart the web server after changing environment variables;
+- check that the key has credits and access to the model.
+
+**Model issues**
+
+- The library does not validate model names; check the exact id in the provider documentation;
+- some models need special access or billing setup.

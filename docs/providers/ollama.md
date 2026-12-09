@@ -65,13 +65,17 @@ echo $response->getContent();
 ```php
 $response = $ollama->generate("Write a Joomla plugin that", [
     'model' => 'codellama:13b',
-    'max_tokens' => 500,
-    'temperature' => 0.3,
-    'top_p' => 0.9,
+    'options' => [
+        'temperature' => 0.3,   // generation parameters go into the nested `options` object
+        'top_p' => 0.9,
+    ],
 ]);
 
 echo $response->getContent();
 ```
+
+The provider forwards the nested `options` array to the Ollama request as is; parameter names come
+from the Ollama API. Top-level keys such as `temperature` or `top_p` are not read.
 
 ## Model Management
 

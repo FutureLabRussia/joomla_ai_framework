@@ -14,6 +14,11 @@ Official provider API references:
 | **OpenAI** | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |
 | **Anthropic** | ✓ | ✓ | - | - | - | - | ✓ |
 | **Ollama** | ✓ | - | - | - | - | - | ✓ |
+| **GigaChat** (cloud.ru) | ✓ | - | - | - | - | - | ✓ |
+
+GigaChat supports chat only. Its `vision()` is inherited from the previous implementation and is not
+verified against cloud.ru; the image, audio and embedding methods are stubs that raise
+`ProviderException` `501` `CAPABILITY_NOT_SUPPORTED` without an HTTP request.
 
 ## Architecture
 
@@ -38,11 +43,21 @@ Centralizes common functionality:
 **AI Factory** (`/src/AIFactory.php`)
 Centralized provider instantiation and management:
 - `getAI($provider, $options)` - Creates provider instances by name
-- Provider registry with supported providers ('openai', 'anthropic', 'ollama')
+- Provider registry with the names `openai`, `anthropic`, `ollama`, `lmstudio`, `gigachat`
+  (`getAvailableProviders()` returns them in this order)
+- `isProviderAvailable($provider)` - Checks a name without instantiating the provider
 - Simplifies provider switching and configuration management
+
+`lmstudio` is a chat-only provider. `gigachat` talks to the OpenAI-compatible endpoint of
+cloud.ru Foundation Models (`https://foundation-models.api.cloud.ru/v1`, key `CLOUD_RU_API_KEY`);
+the native GigaChat OAuth flow of Sber is not implemented in 4.2.0. See the
+[GigaChat provider page](providers/gigachat.md).
 
 **AI Class** (`/src/AI.php`)
 - Wrapper providing access to all AI capabilities.
+- `__call()` proxies any public method of the provider, so `$ai->respond()` reaches
+  `OpenAIProvider::respond()` (`POST /responses`, 4.1.0). The method exists only in that provider —
+  check `method_exists($ai->getProvider(), 'respond')` when the provider is configurable.
 
 **Response Object** (`/src/Response/Response.php`)
 Unified response wrapper that extends Joomla's HttpResponse:
@@ -55,6 +70,9 @@ Unified response wrapper that extends Joomla's HttpResponse:
 - [`OpenAIProvider`](../src/Provider/OpenAIProvider.php) - Implements methods related to OpenAI
 - [`AnthropicProvider`](../src/Provider/AnthropicProvider.php) - Implements methods related to Anthropic
 - [`OllamaProvider`](../src/Provider/OllamaProvider.php) - Implements methods related to Ollama
+- [`LmstudioProvider`](../src/Provider/LmstudioProvider.php) - Chat against a local LM Studio server
+- [`GigaChatProvider`](../src/Provider/GigaChatProvider.php) - Chat through the OpenAI-compatible
+  cloud.ru Foundation Models endpoint; image, audio and embedding methods are `501` stubs
 
 ### Exception Hierarchy
 
@@ -85,7 +103,7 @@ $response = $provider->chat("Hello!");
 echo $response->getContent();      // "Hello! How can I help you today?"
 echo $response->getProvider();     // "OpenAI"
 $metadata = $response->getMetadata();
-echo $metadata['model'];           // "gpt-4o"
+echo $metadata['model'];           // "gpt-6.2-sol"
 
 ```
 
@@ -96,6 +114,14 @@ Flexible precedence system for model selection with four levels of fallback:
 2. **Provider default via `setDefaultModel()`** - Session-level default
 3. **Constructor option `'model'`** - Provider-level configuration
 4. **Method-specific fallback** - Built-in defaults per capability
+
+In 4.2.0 the OpenAI provider defaults are `gpt-6.2-sol` (chat and vision),
+`gpt-image-2.5-sunburst` (image generation, editing and variation),
+`google/gemini-2.5-flash-tts` (speech), `gpt-transcribe` (transcription and step 1 of `translate()`),
+`gpt-6.2-sol` (step 2 of `translate()`) and `omni-moderation-latest` (moderation). Embeddings have no
+applied default: `createEmbeddings()` takes the model as a required argument, and `whisper-1` remains
+the default of the legacy `/audio/translations` path only. See
+[the OpenAI provider reference](providers/openai.md#default-models) for the full table.
 
 ### File Handling
 Streamlined output persistence:

@@ -23,9 +23,21 @@ use Joomla\AI\Response\Response;
 use Joomla\Http\HttpFactory;
 
 /**
- * OpenAI provider implementation for chat completions.
+ * GigaChat через OpenAI-совместимый шлюз cloud.ru Foundation Models.
  *
- * @since  __DEPLOY_VERSION__
+ * Провайдер говорит на протоколе OpenAI (`POST /chat/completions`) с шлюзом
+ * cloud.ru Foundation Models; нативный OAuth GigaChat (Сбер,
+ * `ngw.devices.sberbank.ru`, сертификаты НУЦ) в 4.1.0 не используется — нет
+ * доступа и стенда для проверки (Q7 плана).
+ *
+ * Ключ берётся из опции `api_key`, затем из переменной окружения cloud.ru
+ * (`$_ENV`/`getenv`). Модель чата по умолчанию — `GigaChat/GigaChat-4-708B-A41`.
+ *
+ * Возможности `Image`/`Audio`/`Embedding` объявлены (контракт класса не меняется),
+ * но шлюз их не обслуживает: соответствующие методы — заглушки с
+ * `ProviderException` 501 `CAPABILITY_NOT_SUPPORTED` и HTTP-запроса не делают.
+ *
+ * @since  4.1.0
  */
 class GigaChatProvider extends AbstractProvider implements ProviderInterface, ChatInterface, ModelInterface, ImageInterface, EmbeddingInterface, AudioInterface
 {
@@ -38,12 +50,31 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
     private $baseUrl;
 
     /**
+     * Признак того, что провайдер сконфигурирован (ключ передан опцией провайдера).
+     *
+     * В Joomla ключ приходит опцией, а не переменной окружения, поэтому
+     * статический isSupported() не может проверить его иначе.
+     *
+     * @var bool
+     * @since 4.1.0
+     */
+    private static $configured = false;
+
+    /**
+     * Модель чата по умолчанию на шлюзе cloud.ru.
+     *
+     * @var string
+     * @since 4.1.0
+     */
+    private const DEFAULT_MODEL_CHAT = 'GigaChat/GigaChat-4-708B-A41';
+
+    /**
      * Models that support chat capability.
      *
      * @var array
      * @since  __DEPLOY_VERSION__
      */
-    private const CHAT_MODELS = ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'];
+    private const CHAT_MODELS = ['GigaChat/GigaChat-4-708B-A41', 'gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'];
 
     /**
      * Models that support vision capability.
@@ -129,24 +160,52 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
     {
         parent::__construct($options, $httpFactory);
 
-        $this->baseUrl = $this->getOption('base_url', 'http://localhost:1234/v1');
+        // G1: шлюз cloud.ru Foundation Models (OpenAI-совместимый API).
+        $this->baseUrl = $this->getOption('base_url', 'https://foundation-models.api.cloud.ru/v1');
 
         // Remove trailing slash if present
         if (substr($this->baseUrl, -1) === '/') {
             $this->baseUrl = rtrim($this->baseUrl, '/');
         }
+
+        // G4: ключ в Joomla передаётся опцией провайдера — запоминаем факт
+        // конфигурации, чтобы статический isSupported() не отвечал false
+        // на настроенном сайте (как в OpenAIProvider после 4.0.2).
+        if (!empty($this->getOption('api_key'))) {
+            self::$configured = true;
+        }
     }
 
     /**
-     * Check if OpenAI provider is supported/configured.
+     * Check if GigaChat provider is supported/configured.
+     *
+     * Проверяет два канала: опцию провайдера (через флаг, выставленный
+     * конструктором) и переменную окружения. Готовность конкретного вызова
+     * всё равно определяется getApiKey() при формировании запроса.
      *
      * @return  boolean  True if API key is available
-     * @since  __DEPLOY_VERSION__
+     * @since   4.1.0
      */
     public static function isSupported(): bool
     {
-        return !empty($_ENV['OPENAI_API_KEY']) ||
-               !empty(getenv('OPENAI_API_KEY'));
+        if (self::$configured) {
+            return true;
+        }
+
+        return self::getEnvironmentApiKey() !== '';
+    }
+
+    /**
+     * Ключ cloud.ru из окружения (единая точка чтения для isSupported() и getApiKey()).
+     *
+     * @return  string  Ключ или '' если переменная не задана
+     * @since   4.1.0
+     */
+    private static function getEnvironmentApiKey(): string
+    {
+        $apiKey = $_ENV['CLOUD_RU_API_KEY'] ?? getenv('CLOUD_RU_API_KEY');
+
+        return is_string($apiKey) ? $apiKey : '';
     }
 
     /**
@@ -467,171 +526,154 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
     /**
      * Generate a new image from the given prompt.
      *
+     * cloud.ru Foundation Models обслуживает только `POST /chat/completions`,
+     * поэтому возможность не поддерживается: заглушка бросает исключение ДО любого
+     * HTTP-запроса (спека 4.1.0 §3.2). Объявление `ImageInterface` сохранено:
+     * `instanceof` продолжает отвечать true, а вызывающий получает точную причину
+     * (`CAPABILITY_NOT_SUPPORTED`) вместо «метода нет».
+     *
      * @param   string  $prompt   Descriptive text prompt for the desired image.
      * @param   array   $options  Additional options for the request.
      *
      * @return  Response
-     * @since   __DEPLOY_VERSION__
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function generateImage(string $prompt, array $options = []): Response
     {
-
-        $payload = $this->buildImageRequestPayload($prompt, $options);
-
-        $headers = $this->buildHeaders();
-
-        $httpResponse = $this->makePostRequest(
-            $this->getImageEndpoint(),
-            json_encode($payload),
-            $headers
-        );
-
-        return $this->parseImageResponse($httpResponse->getBody(), $payload);
+        throw $this->capabilityNotSupported('Image generation');
     }
 
     /**
-     * Create variations of an image using OpenAI Image API.
+     * Create variations of an image.
+     *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /images/variations` (спека §3.2).
      *
      * @param   string  $imagePath  Path to the image file to create variations of.
      * @param   array   $options    Additional options for the request.
      *
      * @return  Response
-     * @since   __DEPLOY_VERSION__
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function createImageVariation(string $imagePath, array $options = []): Response
     {
-        $payload = $this->buildImageVariationPayload($imagePath, $options);
-
-        $headers = $this->buildMultipartHeaders();
-
-        $httpResponse = $this->makeMultipartPostRequest(
-            $this->getImageVariationsEndpoint(),
-            $payload,
-            $headers
-        );
-
-        return $this->parseImageResponse($httpResponse->getBody(), $payload);
+        throw $this->capabilityNotSupported('Image variations');
     }
 
     /**
-     * Edit an image using OpenAI Image API.
+     * Edit an image.
+     *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /images/edits` (спека §3.2).
      *
      * @param   mixed   $images   Single image path or array of image paths
      * @param   string  $prompt   Description of desired edits
      * @param   array   $options  Additional options for the request
      *
      * @return  Response
-     * @since   __DEPLOY_VERSION__
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function editImage($images, string $prompt, array $options = []): Response
     {
-
-        $payload = $this->buildImageEditPayload($images, $prompt, $options);
-
-        $headers = $this->buildMultipartHeaders();
-
-        $httpResponse = $this->makeMultipartPostRequest(
-            $this->getImageEditEndpoint(),
-            $payload,
-            $headers
-        );
-
-        return $this->parseImageResponse($httpResponse->getBody(), $payload);
+        throw $this->capabilityNotSupported('Image editing');
     }
 
     /**
      * Generate speech audio from text input.
      *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /audio/speech` (спека §3.2).
+     *
      * @param   string  $text     The text to convert to speech
      * @param   array   $options  Additional options for speech generation
      *
      * @return  Response
-     * @since   __DEPLOY_VERSION__
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function speech(string $text, array $options = []): Response
     {
-
-        $payload = $this->buildSpeechPayload($text, $options);
-
-        $endpoint = $this->getAudioSpeechEndpoint();
-        $headers = $this->buildHeaders();
-        $httpResponse = $this->makePostRequest($endpoint, json_encode($payload), $headers);
-
-        return $this->parseAudioResponse($httpResponse->getBody(), $payload);
+        throw $this->capabilityNotSupported('Text-to-speech synthesis');
     }
 
     /**
      * Transcribe audio into text.
      *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /audio/transcriptions` (спека §3.2).
+     *
      * @param   string  $audioFile  Path to audio file
      * @param   array   $options    Additional options for transcription
      *
-     * @return  Response  The AI response containing transcribed text
-     * @since   __DEPLOY_VERSION__
+     * @return  Response
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function transcribe(string $audioFile, array $options = []): Response
     {
-        $payload = $this->buildTranscriptionPayload($audioFile, $options);
-
-        $headers = $this->buildMultipartHeaders();
-
-        $httpResponse = $this->makeMultipartPostRequest(
-            $this->getAudioTranscriptionEndpoint(),
-            $payload,
-            $headers
-        );
-
-        return $this->parseAudioTextResponse($httpResponse->getBody(), $payload, 'Transcription');
+        throw $this->capabilityNotSupported('Audio transcription');
     }
 
     /**
      * Translate audio to English text.
      *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /audio/translations` (спека §3.2).
+     *
      * @param   string  $audioFile  Path to audio file
      * @param   array   $options    Additional options
      *
-     * @return  Response  Translation response
-     * @since   __DEPLOY_VERSION__
+     * @return  Response
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function translate(string $audioFile, array $options = []): Response
     {
-        $payload = $this->buildTranslationPayload($audioFile, $options);
-
-        $headers = $this->buildMultipartHeaders();
-
-        $httpResponse = $this->makeMultipartPostRequest(
-            $this->getAudioTranslationEndpoint(),
-            $payload,
-            $headers
-        );
-
-        return $this->parseAudioTextResponse($httpResponse->getBody(), $payload, 'Translation');
+        throw $this->capabilityNotSupported('Audio translation');
     }
 
     /**
      * Create embeddings for the given input text(s).
+     *
+     * Заглушка: шлюз cloud.ru не обслуживает `POST /embeddings` (спека §3.2).
      *
      * @param   string|array  $input    Text string or array of texts to embed
      * @param   string        $model    The embedding model to use
      * @param   array         $options  Additional options
      *
      * @return  Response
-     * @since   __DEPLOY_VERSION__
+     * @throws  ProviderException  Всегда: 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
      */
     public function createEmbeddings($input, string $model, array $options = []): Response
     {
+        throw $this->capabilityNotSupported('Embeddings creation');
+    }
 
-        $payload = $this->buildEmbeddingPayload($input, $model, $options);
-
-        $headers = $this->buildHeaders();
-
-        $httpResponse = $this->makePostRequest(
-            $this->getEmbeddingsEndpoint(),
-            json_encode($payload),
-            $headers
+    /**
+     * Исключение «возможность не поддерживается шлюзом».
+     *
+     * Код ошибки провайдера кладётся внутрь `errorData['code']`: конструктор
+     * `ProviderException` берёт `providerErrorCode` из тела ошибки
+     * (`$errorData['code'] ?? $errorData['error']['code']`), а не из 4-го
+     * аргумента, поэтому одно и то же значение передаётся и туда, и туда.
+     * HTTP-запрос при этом не выполняется — в этом и смысл заглушки.
+     *
+     * @param   string  $capability  Название возможности для текста ошибки
+     *
+     * @return  ProviderException  Исключение 501 CAPABILITY_NOT_SUPPORTED
+     * @since   4.1.0
+     */
+    private function capabilityNotSupported(string $capability): ProviderException
+    {
+        return new ProviderException(
+            $this->getName(),
+            [
+                'message' => $capability . ' is not supported by provider GigaChat '
+                    . '(cloud.ru Foundation Models: chat/completions only)',
+                'code' => 'CAPABILITY_NOT_SUPPORTED',
+            ],
+            501,
+            'CAPABILITY_NOT_SUPPORTED'
         );
-
-        return $this->parseEmbeddingResponse($httpResponse->getBody(), $payload);
     }
 
 
@@ -647,7 +689,19 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
      */
     private function buildChatRequestPayload(string $message, array $options = []): array
     {
-        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', 'gpt-4o-mini');
+        $model = $options['model'] ?? $this->defaultModel ?? $this->getOption('model', self::DEFAULT_MODEL_CHAT);
+
+        // G6: SSE не разбирается ни одним методом библиотеки — отказ до HTTP,
+        // иначе запрос оплачен, а ответ падает на разборе (текст как в chat() 4.0.2).
+        if (!empty($options['stream']) || !empty($options['stream_options'])) {
+            throw InvalidArgumentException::invalidParameter(
+                'stream',
+                $options['stream'] ?? $options['stream_options'],
+                $this->getName(),
+                'Streaming is not supported by ai-framework 4.1.x; call without stream or use the /responses API package.',
+                ['supported' => false]
+            );
+        }
 
         if (isset($options['messages'])) {
             $messages = $options['messages'];
@@ -669,59 +723,18 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
             'messages' => $messages
         ];
 
-        // Handle modalities parameter
-        if (isset($options['modalities'])) {
-            if (!is_array($options['modalities'])) {
-                throw InvalidArgumentException::invalidParameter('modalities', $options['modalities'], 'openai', 'Modalities must be an array.');
+        // cloud.ru не заявляет audio-модальность (multimodality — «скоро»), а список
+        // голосов OpenAI к GigaChat отношения не имеет: ветки modalities/audio из
+        // копии LM Studio удалены, параметры отбиваются до запроса (спека §3.2).
+        foreach (['modalities', 'audio'] as $unsupportedAudioParam) {
+            if (isset($options[$unsupportedAudioParam])) {
+                throw InvalidArgumentException::invalidParameter(
+                    $unsupportedAudioParam,
+                    $options[$unsupportedAudioParam],
+                    $this->getName(),
+                    'audio modality is not supported by provider GigaChat.'
+                );
             }
-
-            $validModalities = ['text', 'audio'];
-            foreach ($options['modalities'] as $modality) {
-                if (!in_array($modality, $validModalities)) {
-                    throw InvalidArgumentException::invalidParameter('modality', $modality, 'openai', 'Valid modalities: ' . implode(', ', $validModalities), ['valid_modalities' => $validModalities]);
-                }
-            }
-
-            // Audio modality requires gpt-4o-audio-preview model
-            if (in_array('audio', $options['modalities']) && $model !== 'gpt-4o-audio-preview') {
-                throw InvalidArgumentException::invalidModel($model, 'openai', ['gpt-4o-audio-preview'], 'audio');
-            }
-
-            $payload['modalities'] = $options['modalities'];
-        }
-
-        // Handle audio output parameters
-        if (isset($options['audio'])) {
-            // Audio output requires audio modality
-            if (!is_array($options['audio']) || !isset($payload['modalities']) || !in_array('audio', $payload['modalities'])) {
-                throw InvalidArgumentException::invalidParameter('audio', $options['audio'], 'openai', 'Audio output parameter must be an array and requires modalities to include "audio".', ['required_modalities' => ['audio']]);
-            }
-
-            $audioParams = [];
-
-            // Validate and set audio format
-            if (!isset($options['audio']['format'])) {
-                throw InvalidArgumentException::missingParameter('audio.format', 'openai', 'chat');
-            }
-
-            $validAudioFormats = ['wav', 'mp3', 'flac', 'opus', 'pcm16'];
-            if (!in_array($options['audio']['format'], $validAudioFormats)) {
-                throw InvalidArgumentException::invalidParameter('audio.format', $options['audio']['format'], 'openai', 'Audio format must be one of: ' . implode(', ', $validAudioFormats), ['valid_formats' => $validAudioFormats]);
-            }
-            $audioParams['format'] = $options['audio']['format'];
-
-            // Validate and set voice
-            if (!isset($options['audio']['voice'])) {
-                throw InvalidArgumentException::missingParameter('audio.voice', 'openai', 'chat');
-            }
-
-            $validVoices = ['alloy', 'ash', 'ballad', 'coral', 'echo', 'fable', 'nova', 'onyx', 'sage', 'shimmer'];
-            if (!in_array($options['audio']['voice'], $validVoices)) {
-                throw InvalidArgumentException::invalidVoice($options['audio']['voice'], $validVoices, 'openai');
-            }
-            $audioParams['voice'] = $options['audio']['voice'];
-
-            $payload['audio'] = $audioParams;
         }
 
         if (isset($options['n'])) {
@@ -732,12 +745,13 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
             $payload['n'] = $n;
         }
 
-        if (isset($options['stream'])) {
-            $payload['stream'] = (bool) $options['stream'];
-        }
-
-        if (isset($options['max_tokens'])) {
-            $payload['max_tokens'] = (int) $options['max_tokens'];
+        // G5: max_tokens в OpenAI-совместимых шлюзах deprecated — уходит как
+        // max_completion_tokens, как в OpenAIProvider::applyChatOptions (4.0.2):
+        // одно приложение на двух провайдерах ведёт себя одинаково.
+        if (isset($options['max_completion_tokens'])) {
+            $payload['max_completion_tokens'] = (int) $options['max_completion_tokens'];
+        } elseif (isset($options['max_tokens'])) {
+            $payload['max_completion_tokens'] = (int) $options['max_tokens'];
         }
 
         if (isset($options['temperature'])) {
@@ -1409,15 +1423,17 @@ class GigaChatProvider extends AbstractProvider implements ProviderInterface, Ch
      */
     private function getApiKey(): string
     {
-        // To do: Move this to a configuration file or environment variable
-        $apiKey = $this->getOption('api_key') ??
-                  $_ENV['OPENAI_API_KEY'] ??
-                  getenv('OPENAI_API_KEY');
+        // G3: порядок 4.1.0 — опция провайдера (Joomla) → $_ENV → getenv.
+        $apiKey = $this->getOption('api_key');
 
-        if (empty($apiKey)) {
+        if (!is_string($apiKey) || trim($apiKey) === '') {
+            $apiKey = self::getEnvironmentApiKey();
+        }
+
+        if (trim($apiKey) === '') {
             throw new AuthenticationException(
                 $this->getName(),
-                ['message' => 'OpenAI API key not configured. Set OPENAI_API_KEY environment variable or provide api_key option.'],
+                ['message' => 'GigaChat API key not configured. Set CLOUD_RU_API_KEY environment variable or provide api_key option.'],
                 401
             );
         }
