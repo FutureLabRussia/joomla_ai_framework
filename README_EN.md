@@ -1,4 +1,4 @@
-# AI-Framework for Joomla — `ai-framework` library 4.2.1
+# AI-Framework for Joomla — `ai-framework` library 4.2.2
 
 Project: **joomla_ai_framework** — https://github.com/FutureLabRussia/joomla_ai_framework
 Team's internal repository (GitLab): `hermes/ext-lib_ai-framework`; the installable Joomla extension is
@@ -8,7 +8,7 @@ The library gives Joomla components and modules one interface to several LLM pro
 (OpenAI, GigaChat through cloud.ru, Anthropic, Ollama, LM Studio) with no composer and no per-vendor
 SDK. You call `$ai->chat(...)` once and switch providers by changing the configuration.
 
-The version in this tree is **4.2.1** (`<version>` in `ai-framework.xml`). What changed since
+The version in this tree is **4.2.2** (`<version>` in `ai-framework.xml`). What changed since
 4.1.0 is summarised in [What changed in 4.2.0](#what-changed-in-420); the full history, including
 the 4.1.0 and 4.0.2 changes, is in `CHANGELOG.md` in the build repository (that file is not part of
 the extension package: `ai-framework.xml` does not list it).
@@ -26,12 +26,12 @@ The library installs as a regular Joomla extension of type `library`, from an ar
 There is no `composer.json` in the distribution, so `composer require` does not apply to this package.
 
 1. In the administrator panel open **System → Install → Extensions**.
-2. On the **Upload Package File** tab select the 4.2.1 zip archive and click **Upload & Install**.
+2. On the **Upload Package File** tab select the 4.2.2 zip archive and click **Upload & Install**.
 3. Joomla unpacks the files into `libraries/ai-framework` (the directory name comes from
    `<libraryname>ai-framework</libraryname>`) and registers the `Joomla\AI` namespace
    (the manifest declares `<namespace path="src">Joomla\AI</namespace>`).
 4. Verify: **System → Manage → Extensions**, find `AI-Framework`, type `Library`; the version
-   must be `4.2.1`.
+   must be `4.2.2`.
 
 Updating over a previous build uses the same path: `element` (`ai-framework`), `libraryname` and
 the namespace did not change, so Joomla updates the existing library record instead of creating
@@ -111,7 +111,7 @@ echo $giga->chat('Explain the Joomla ACL model briefly', [
 ])->getContent();
 ```
 
-| Item | Value in 4.2.1 |
+| Item | Value in 4.2.2 |
 |---|---|
 | default `base_url` | `https://foundation-models.api.cloud.ru/v1` (a trailing `/` is trimmed) |
 | default model | `GigaChat/GigaChat-4-708B-A41` |

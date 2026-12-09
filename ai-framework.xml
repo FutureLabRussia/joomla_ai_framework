@@ -5,7 +5,7 @@
     <author>Basen on Original code by Charvi Mehra</author>
     <creationDate>2026-12-09</creationDate>
     <license>GNU General Public License version 2 or later</license>
-    <version>4.2.1</version>
+    <version>4.2.2</version>
     <description>Joomla Library based on Joomla AI framework </description>
     <namespace path="src">Joomla\AI</namespace>
     <files>

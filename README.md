@@ -1,13 +1,4 @@
-# joomla_ai_framework
-Внешнее имя и публичный репозиторий: **joomla_ai_framework** — https://github.com/FutureLabRussia/joomla_ai_framework
-Внутренний ключ и GitLab команды: `ext-lib_ai-framework` — https://gitlab.home/hermes/ext-lib_ai-framework
-Тип: ext. Объект: библиотека Joomla «AI-Framework» (LLM для компонентов сайта), element `ai-framework`, namespace `Joomla\AI`.
-Source of truth: `/home/hera/project/extension/lib_ai-framework_4.0` (git, `main`).
-Создан 09.12.2026, наполнение — задачей проекта.
-
----
-
-# AI-Framework для Joomla — библиотека `ai-framework` 4.2.1
+# AI-Framework для Joomla — библиотека `ai-framework` 4.2.2
 
 Проект: **joomla_ai_framework** — https://github.com/FutureLabRussia/joomla_ai_framework
 Внутренний репозиторий команды (GitLab): `hermes/ext-lib_ai-framework`; устанавливаемое расширение
@@ -17,7 +8,7 @@ Joomla — библиотека `ai-framework` (namespace `Joomla\AI`).
 (OpenAI, GigaChat через cloud.ru, Anthropic, Ollama, LM Studio) без composer и без SDK каждого
 поставщика. Вы пишете `$ai->chat(...)` один раз и меняете провайдера настройкой.
 
-Версия в этом дереве — **4.2.1** (`<version>` в `ai-framework.xml`). Что изменилось относительно
+Версия в этом дереве — **4.2.2** (`<version>` в `ai-framework.xml`). Что изменилось относительно
 4.1.0 — в разделе [«Что изменилось в 4.2.0»](#что-изменилось-в-420); полная история, включая
 изменения 4.1.0 и 4.0.2, — в `CHANGELOG.md` репозитория сборки (в пакет расширения этот файл не
 входит: `ai-framework.xml` его не перечисляет).
@@ -36,11 +27,11 @@ Joomla — библиотека `ai-framework` (namespace `Joomla\AI`).
 не относится.
 
 1. В административной панели откройте **Система → Установка → Расширения**.
-2. На вкладке **«Загрузить файл пакета»** выберите zip-архив сборки 4.2.1 и нажмите **«Загрузить и установить»**.
+2. На вкладке **«Загрузить файл пакета»** выберите zip-архив сборки 4.2.2 и нажмите **«Загрузить и установить»**.
 3. Joomla распакует файлы в `libraries/ai-framework` (имя каталога задаёт `<libraryname>ai-framework</libraryname>`)
    и зарегистрирует неймспейс `Joomla\AI` (в манифесте — `<namespace path="src">Joomla\AI</namespace>`).
 4. Проверьте установку: **Система → Управление → Расширения**, найдите `AI-Framework`, тип `Библиотека`;
-   версия должна быть `4.2.1`.
+   версия должна быть `4.2.2`.
 
 Обновление поверх предыдущей сборки идёт тем же способом: `element` (`ai-framework`), `libraryname`
 и неймспейс не менялись, поэтому Joomla обновляет существующую запись библиотеки, а не создаёт вторую.
@@ -119,7 +110,7 @@ echo $giga->chat('Кратко объясни, что такое Joomla ACL', [
 ])->getContent();
 ```
 
-| Что | Значение 4.2.1 |
+| Что | Значение 4.2.2 |
 |---|---|
 | `base_url` по умолчанию | `https://foundation-models.api.cloud.ru/v1` (завершающий `/` срезается) |
 | модель по умолчанию | `GigaChat/GigaChat-4-708B-A41` |
